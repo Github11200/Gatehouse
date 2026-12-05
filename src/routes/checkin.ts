@@ -1,4 +1,46 @@
 import type { FastifyInstance } from "fastify";
+import { z } from "zod";
+import { requireMember, requireUser } from "../auth.js";
 import type { Ctx } from "../context.js";
+import { tx } from "../db/pool.js";
+import { ApiError, notFound } from "../errors.js";
+import { presentTicket, type TicketRow } from "../present.js";
+import { nonEmpty, parse } from "../validate.js";
+import { emitWebhook } from "../webhooks/emit.js";
 
-export function checkinRoutes(_app: FastifyInstance, _ctx: Ctx): void {}
+const CheckInBody = z.strictObject({ code: nonEmpty().refine((code) => !code.includes("\0")) });
+
+type EventParams = { orgId: string; eventId: string };
+
+export function checkinRoutes(app: FastifyInstance, ctx: Ctx): void {
+  app.post<{ Params: EventParams }>("/api/orgs/:orgId/events/:eventId/check-in", async (req) => {
+    const user = await requireUser(ctx, req);
+    const { orgId, eventId } = req.params;
+    if (orgId.includes("\0") || eventId.includes("\0")) throw notFound("Event");
+    await requireMember(ctx.db, orgId, user.id);
+    const event = await ctx.db.query("SELECT 1 FROM events WHERE org_id = $1 AND id = $2", [orgId, eventId]);
+    if (!event.rowCount) throw notFound("Event");
+    const { code } = parse(CheckInBody, req.body);
+
+    return tx(ctx.db, async (c) => {
+      const r = await c.query<TicketRow>(
+        `UPDATE tickets SET status = 'checked_in', checked_in_at = now()
+         WHERE code = $1 AND event_id = $2 AND status = 'valid' RETURNING *`,
+        [code, eventId],
+      );
+      const ticket = r.rows[0];
+      if (!ticket) {
+        const existing = await c.query<Pick<TicketRow, "status">>(
+          "SELECT status FROM tickets WHERE code = $1 AND event_id = $2",
+          [code, eventId],
+        );
+        const status = existing.rows[0]?.status;
+        if (status === "void") throw new ApiError("ticket_void");
+        if (status === "checked_in") throw new ApiError("already_checked_in");
+        throw notFound("Ticket");
+      }
+      await emitWebhook(c, orgId, "ticket.checked_in", { ticket: presentTicket(ticket, false) });
+      return { ticket: presentTicket(ticket) };
+    });
+  });
+}

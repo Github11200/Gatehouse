@@ -30,7 +30,7 @@ Gatehouse is the backend of a simplified Luma-style event platform: orgs host ev
 | events | pi gpt-6.2-sol | routes/events.ts (no cancel) | done, killed |
 | webhooks | pi gpt-6.2-sol | routes/webhooks.ts, workers/outbox.ts | done, killed |
 | orders | claude opus | routes/orders.ts, domain/orders.ts, workers/expiry.ts, test/fixtures.ts | running |
-| attendees | pi gpt-6.2-sol | routes/checkin.ts, attendees.ts, covers.ts | running |
+| attendees | pi gpt-6.2-sol | routes/checkin.ts, attendees.ts, covers.ts | done, killed (3 cancel-dependent tests pending: rerun test/checkin test/attendees test/covers after cancel lands) |
 | copilot-sec | copilot (gpt-6-luna) | SECURITY-REVIEW.md (read-only review; send "rescan") | running |
 | qa | opencode gpt-6.2-sol | test/e2e/* black-box vs docker compose | running |
 
@@ -53,3 +53,4 @@ Launch notes: copilot: `copilot --allow-all-tools -i "<brief>"`. pi needs `-ne` 
 - 11:01 TOKEN POLICY (user): minimize lead turns (long hc waits, grep-based review); new workers on pi terra (sol only for concurrency/security); no new Claude workers; qa/copilot only at milestones. copilot-sec first pass: 0 findings.
 - 11:02 orders core committed (concurrency tests 4/4); orders worker finishing functional tests. Spawned 'refunds' (pi sol): refunds, ledger, waitlist, cancel cascade (src/routes/cancel.ts added to registry).
 - 11:03 webhooks done + reviewed (9 tests; IP-pinned delivery, no redirects, SKIP LOCKED outbox; at-least-once across a crash mid-send, same event id). Added refund/ledger presenters.
+- 11:06 check-in/attendees/CSV/covers done (13/16 tests; 3 wait on cancel route). CSV ticket_type match is exact, case-sensitive.
