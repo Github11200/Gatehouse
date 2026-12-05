@@ -65,3 +65,4 @@ Launch notes: copilot: `copilot --allow-all-tools -i "<brief>"`. pi needs `-ne` 
 - 11:16 docs done (README, HARNESS, DECISIONS rows; copilot). Someone (sec-rules?) blanked compose credentials -> restored from HEAD (backup in scratchpad), workers told never to edit docker-compose.yml; README corrected.
 - 11:17 sec-rules done (5 security tests, input-hardening fixes across routes; 183/183). Its app.ts log edits rode into 07bf62e; 500s now log route/errName/errCode only. Rule 4 left unticked: compose DB default is deliberate (see DECISIONS).
 - 11:19 perf done: all p95 < 500ms (lists 16-38ms; create spread 64ms; create on one hot ticket type 384-433ms = lock queueing, thin margin). Lever: test/perf/{seed.sql,load.ts,README.md}.
+- 11:21 closing tasks started on copilot: gate (ACCEPTANCE.md final gate), clean-start (compose + e2e), copilot-sec final rescan.

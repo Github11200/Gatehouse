@@ -1,0 +1,5 @@
+Goal: Gatehouse (SPEC.md) is fully built; you are spec-guard running the final gate. Read .claude/agents/spec-guard.md.
+Task: go through every item in ACCEPTANCE.md. Tick an item only with evidence: the name of a passing test (grep test/ and run it), or a request/response you ran. Run tests with `npx vitest run --exclude 'test/e2e/**'` (test Postgres on 127.0.0.1:55432 is up; each file gets its own DB). Do NOT use docker compose or port 8080: another agent owns the stack; leave compose items (startup, restart, down -v) for it and mark them "pending clean-start run".
+For every item with no evidence: write a focused test for it in test/gate.test.ts (mirror test/helpers.ts and test/fixtures.ts). If that test fails, do NOT fix src/: list it as a spec gap.
+Files you may edit: ACCEPTANCE.md, test/gate.test.ts. Do not commit. Do not start subagents. Proceed autonomously.
+Report with: hc send t112 "gate: <ticked>/<total>, gaps: <item -> failing test name -> expected vs got>".

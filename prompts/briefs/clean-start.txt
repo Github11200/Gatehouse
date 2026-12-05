@@ -1,0 +1,8 @@
+Goal: Gatehouse (SPEC.md) is scored by a hidden suite that runs only `docker compose up` and talks HTTP to http://localhost:8080/api. Prove the final repo works from a clean start, exactly as a grader would.
+You own the Docker stack and port 8080 for this run. Steps:
+1. `docker compose down -v`, then time `docker compose up -d --build` until GET /api/health returns 200 {"status":"ok"} (must be < 60s).
+2. Run the black-box suite: `BASE_URL=http://localhost:8080 npx vitest run test/e2e`.
+3. Persistence: register a user and create an org, `docker compose restart`, confirm the token, user and org still work. Then `docker compose down -v && docker compose up -d`, confirm the user is gone.
+4. Run the README "Quick start" commands verbatim and confirm they work with no extra setup.
+You may fix bugs in test/e2e/* only if the test itself is wrong (prove it against SPEC.md). Never edit src/, docker-compose.yml or Dockerfile: report app failures with the exact request and response. At the end run `docker compose down -v`. Do not commit. Do not start subagents. Proceed autonomously.
+Report with: hc send t112 "clean-start: health <N>s, e2e <pass>/<total>, restart ok|fail, down -v reset ok|fail, README ok|fail, app failures: <request -> expected vs got>".
