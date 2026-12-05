@@ -2,6 +2,9 @@
 
 Read this first if you are picking up the build. Newest entries at the bottom of "Log".
 
+## Product framing
+Gatehouse is the backend of a simplified Luma-style event platform: orgs host events, attendees buy tickets, staff check people in. SPEC.md stays the scored contract; do not add features beyond it (hidden tests only check spec behaviour, extra surface = extra attack surface). Where the spec is silent, decide the way an event platform like Luma would for its users, and record the call in DECISIONS.md.
+
 ## Where things are
 - Repo: `~/Desktop/code/antler-hackathon` (git, branch main). Spec: `SPEC.md`. Checklist: `ACCEPTANCE.md` (spec-guard).
 - Stack: Node 24 + TypeScript + Fastify 5 + Postgres 17 (`pg`, raw SQL), zod, luxon. `docker compose up` = db + app on :8080.
