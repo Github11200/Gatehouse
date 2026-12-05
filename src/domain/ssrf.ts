@@ -1,0 +1,86 @@
+import { lookup, type LookupAddress } from "node:dns/promises";
+import { isIP } from "node:net";
+import { ApiError } from "../errors.js";
+
+const MAX_URL_LENGTH = 2048;
+const DISALLOWED_ADDRESS = "Webhook URL resolves to a disallowed address";
+
+function blockedIPv4(a: number, b: number): boolean {
+  return a === 0 || a === 10 || a === 127 || a >= 224
+    || (a === 100 && b >= 64 && b <= 127)
+    || (a === 169 && b === 254)
+    || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 168)
+    || (a === 198 && (b === 18 || b === 19));
+}
+
+export function isBlockedAddress(ip: string): boolean {
+  const family = isIP(ip);
+  if (family === 4) {
+    const [a, b] = ip.split(".").map(Number);
+    return blockedIPv4(a, b);
+  }
+  if (family !== 6 || ip.includes("%")) return true;
+
+  const canonical = new URL(`http://[${ip}]/`).hostname.slice(1, -1);
+  const [head, tail] = canonical.split("::");
+  const words = head ? head.split(":") : [];
+  if (tail !== undefined) {
+    const suffix = tail ? tail.split(":") : [];
+    words.push(...Array<string>(8 - words.length - suffix.length).fill("0"), ...suffix);
+  }
+  const [a, b, c, d, e, f, g] = words.map((word) => Number.parseInt(word, 16));
+
+  if ((a & 0xffc0) === 0xfe80 || (a & 0xfe00) === 0xfc00 || (a & 0xff00) === 0xff00) {
+    return true;
+  }
+  if (a === 0 && b === 0 && c === 0 && d === 0 && e === 0 && (f === 0 || f === 0xffff)) {
+    return blockedIPv4(g >>> 8, g & 0xff);
+  }
+  if (a === 0x64 && b === 0xff9b && c === 0 && d === 0 && e === 0 && f === 0) {
+    return blockedIPv4(g >>> 8, g & 0xff);
+  }
+  if (a === 0x2002) return blockedIPv4(b >>> 8, b & 0xff);
+  return false;
+}
+
+export function parseWebhookUrl(raw: string): URL {
+  if (raw.length > MAX_URL_LENGTH) {
+    throw new ApiError("validation_error", `Webhook URL must be at most ${MAX_URL_LENGTH} characters`);
+  }
+  const url = URL.parse(raw);
+  if (!url?.hostname || (url.protocol !== "http:" && url.protocol !== "https:")) {
+    throw new ApiError("validation_error", "Webhook URL must be a valid HTTP or HTTPS URL");
+  }
+  if (url.username || url.password) {
+    throw new ApiError("validation_error", "Webhook URL must not contain credentials");
+  }
+  return url;
+}
+
+function stripBrackets(hostname: string): string {
+  return hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
+}
+
+export function isAllowedHost(hostname: string, allowed: string[]): boolean {
+  const host = stripBrackets(hostname).toLowerCase();
+  return allowed.some((entry) => stripBrackets(entry) === host);
+}
+
+export async function resolveSafe(hostname: string, allowed: string[]): Promise<{ address: string; family: 4 | 6 }> {
+  const host = stripBrackets(hostname);
+  const family = isIP(host);
+  const exempt = isAllowedHost(host, allowed);
+  let answers: LookupAddress[];
+  try {
+    answers = family ? [{ address: host, family }] : await lookup(host, { all: true, verbatim: true });
+  } catch {
+    throw new ApiError("validation_error", DISALLOWED_ADDRESS);
+  }
+  const first = answers[0];
+  if (!first || (first.family !== 4 && first.family !== 6)
+    || (!exempt && answers.some(({ address }) => isBlockedAddress(address)))) {
+    throw new ApiError("validation_error", DISALLOWED_ADDRESS);
+  }
+  return { address: first.address, family: first.family };
+}

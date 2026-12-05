@@ -1,0 +1,78 @@
+import { randomBytes } from "node:crypto";
+
+// Every value the spec (or an addendum) could change lives here.
+export const LIMITS = {
+  passwordMin: 10,
+  passwordMax: 1024,
+  tokenTtlSeconds: 24 * 60 * 60,
+  loginFailureMax: 10,
+  loginFailureWindowSeconds: 60,
+  slugPattern: /^[a-z0-9-]{3,40}$/,
+  pageDefault: 50,
+  pageMax: 100,
+  priceMax: 100_000_000,
+  quantityMax: 1_000_000,
+  maxPerOrderMax: 1000,
+  maxPerOrderDefault: 10,
+  idempotencyKeyMax: 255,
+  idempotencyTtlSeconds: 24 * 60 * 60,
+  csvMaxBytes: 1_048_576,
+  csvMaxRows: 1000,
+  coverMaxBytes: 5_242_880,
+  jsonBodyMaxBytes: 1_048_576,
+  stringMax: 10_000,
+  webhookTimeoutMs: 5000,
+  webhookMaxAttempts: 5,
+} as const;
+
+export const CARDS = {
+  success: "4242424242424242",
+  declined: "4000000000000002",
+} as const;
+
+export const ROLES = ["owner", "staff"] as const;
+export type Role = (typeof ROLES)[number];
+
+export const WEBHOOK_EVENT_TYPES = [
+  "order.paid",
+  "order.refunded",
+  "ticket.checked_in",
+  "waitlist.promoted",
+  "event.cancelled",
+] as const;
+export type WebhookEventType = (typeof WEBHOOK_EVENT_TYPES)[number];
+
+export interface Config {
+  port: number;
+  databaseUrl: string;
+  orderHoldSeconds: number;
+  webhookRetryBaseSeconds: number;
+  webhookAllowedHosts: string[];
+  cursorSecret: Buffer;
+  sweepIntervalMs: number;
+}
+
+function intEnv(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
+  const raw = env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) throw new Error(`${name} must be a non-negative number`);
+  return n;
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  const databaseUrl = env.DATABASE_URL;
+  if (!databaseUrl) throw new Error("DATABASE_URL is required");
+  return {
+    port: intEnv(env, "PORT", 8080),
+    databaseUrl,
+    orderHoldSeconds: intEnv(env, "ORDER_HOLD_SECONDS", 600),
+    webhookRetryBaseSeconds: intEnv(env, "WEBHOOK_RETRY_BASE_SECONDS", 2),
+    webhookAllowedHosts: (env.WEBHOOK_ALLOWED_HOSTS ?? "")
+      .split(",")
+      .map((h) => h.trim().toLowerCase())
+      .filter(Boolean),
+    cursorSecret: env.CURSOR_SECRET ? Buffer.from(env.CURSOR_SECRET) : randomBytes(32),
+    sweepIntervalMs: intEnv(env, "SWEEP_INTERVAL_MS", 1000),
+  };
+}

@@ -1,0 +1,17 @@
+import type { FastifyInstance } from "fastify";
+import type { Ctx } from "../context.js";
+import { attendeesRoutes } from "./attendees.js";
+import { authRoutes } from "./auth.js";
+import { checkinRoutes } from "./checkin.js";
+import { eventsRoutes } from "./events.js";
+import { ordersRoutes } from "./orders.js";
+import { orgsRoutes } from "./orgs.js";
+import { refundsRoutes } from "./refunds.js";
+import { waitlistRoutes } from "./waitlist.js";
+import { webhooksRoutes } from "./webhooks.js";
+
+export async function registerRoutes(app: FastifyInstance, ctx: Ctx): Promise<void> {
+  for (const register of [authRoutes, orgsRoutes, eventsRoutes, ordersRoutes, refundsRoutes, waitlistRoutes, checkinRoutes, attendeesRoutes, webhooksRoutes]) {
+    register(app, ctx);
+  }
+}
