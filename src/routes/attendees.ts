@@ -39,22 +39,16 @@ async function* exportCsv(ctx: Ctx, params: EventParams, userId: string, last: n
   yield toCsv([["ticket_id", "email", "name", "ticket_type", "status", "checked_in_at"]]) + "\r\n";
   let after = 0;
   while (after < last) {
-    let rows: ExportRow[];
-    try {
-      rows = await withTeamRead(ctx.db, async (c) => {
-        await requireEvent(c, params, userId);
-        const result = await c.query<ExportRow>(
-          `SELECT t.seq, t.id, t.holder_email, t.holder_name, tt.name AS ticket_type, t.status, t.checked_in_at
-           FROM tickets t JOIN ticket_types tt ON tt.id = t.ticket_type_id
-           WHERE t.event_id = $1 AND t.seq > $2 AND t.seq <= $3 ORDER BY t.seq LIMIT $4`,
-          [params.eventId, after, last, exportBatchSize],
-        );
-        return result.rows;
-      });
-    } catch (error) {
-      if (error instanceof ApiError && error.code === "not_found") return;
-      throw error;
-    }
+    const rows = await withTeamRead(ctx.db, async (c) => {
+      await requireEvent(c, params, userId);
+      const result = await c.query<ExportRow>(
+        `SELECT t.seq, t.id, t.holder_email, t.holder_name, tt.name AS ticket_type, t.status, t.checked_in_at
+         FROM tickets t JOIN ticket_types tt ON tt.id = t.ticket_type_id
+         WHERE t.event_id = $1 AND t.seq > $2 AND t.seq <= $3 ORDER BY t.seq LIMIT $4`,
+        [params.eventId, after, last, exportBatchSize],
+      );
+      return result.rows;
+    });
     if (!rows.length) break;
     yield toCsv(rows.map((t) => [t.id, t.holder_email, t.holder_name, t.ticket_type, t.status, iso(t.checked_in_at)])) + "\r\n";
     after = rows[rows.length - 1]!.seq;
