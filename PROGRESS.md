@@ -69,3 +69,7 @@ Launch notes: copilot: `copilot --allow-all-tools -i "<brief>"`. pi needs `-ne` 
 - 11:23 clean-start (copilot): health 12.2s, e2e 43/43, restart+reset ok, README ok. Final rescan: 2 medium -> fixed (IPv6 allowlist 2000::/3 minus special blocks; login map hard cap 100k). OPEN for user: gate's test 'requires deployment credentials...' fails on compose DB defaults.
 - 11:26 OWNER DECISION: Option 1, keep compose DB defaults; credentials test removed, A11 ticked with exception. SSRF: IPv6-embedded IPv4 now gets full IPv4 check. Gate: 139/141 ticked (M3 = submission email by user; N3 = this commit). Suite 209/209.
 - 11:27 copilot-sec final: 0 open findings. All workers killed. Pushed a9996de. Remaining: midway addendum (when released), submission email (user).
+- 11:32 final review fan-out: agentshield done (6 crit/12 high, all in .claude/agents prompts); interrogate killed for budget (Claude session ~50%, Fable needs paid credits; coverage overlaps thermo/secscan/breakit). Running: thermo (opus), blast + secscan (sonnet), breakit (copilot).
+- 11:34 interrogate relaunched on copilot (user request), playing the 3 adversaries itself.
+- 11:37 interrogate2 on opencode gpt-6.2-sol (user request), probe-logged.
+- 11:42 reviewer results so far: secscan 1 low, interrogate(copilot) 0, breakit 1 low, blast 1 medium (tt quantity raise strands units behind waitlist). User: fix ALL bugs found, one subagent per bug, after thermo + interrogate2 finish.
