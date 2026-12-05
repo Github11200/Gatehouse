@@ -1,12 +1,18 @@
+import { randomUUID } from "node:crypto";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 
 const BASE_URL = "http://localhost:8080";
+const credentials = {
+  email: `e2e-auth-${randomUUID()}@example.com`,
+  password: "correct horse battery",
+};
 
 let token: string | null = null;
 
-const api = async (method: string, path: string, init: RequestInit = {}) => {
+const api = async (method: string, path: string, init: { body?: unknown; token?: string | null } = {}) => {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (token) headers.Authorization = `Bearer ${token}`;
+  const bearer = init.token === undefined ? token : init.token;
+  if (bearer) headers.Authorization = `Bearer ${bearer}`;
   const res = await fetch(`${BASE_URL}${path}`, {
     method,
     headers,
@@ -21,11 +27,11 @@ const api = async (method: string, path: string, init: RequestInit = {}) => {
 describe("auth", () => {
   beforeAll(async () => {
     const r = await api("POST", "/api/auth/register", {
-      body: { email: "e2e-auth@example.com", password: "correct horse battery", name: "E2E User" },
+      body: { ...credentials, name: "E2E User" },
     });
-    if (r.status === 201) {
-      token = r.body.token;
-    }
+    expect(r.status).toBe(201);
+    expect(r.body.token).toEqual(expect.any(String));
+    token = r.body.token;
   });
 
   afterAll(async () => {
@@ -35,7 +41,7 @@ describe("auth", () => {
   describe("register", () => {
     it("registers a new user with 201", async () => {
       const r = await api("POST", "/api/auth/register", {
-        body: { email: "newuser-auth@example.com", password: "correct horse battery", name: "New User" },
+        body: { ...credentials, email: `newuser-auth-${randomUUID()}@example.com`, name: "New User" },
       });
       expect(r.status).toBe(201);
       expect(r.body.user).toHaveProperty("id");
@@ -45,7 +51,7 @@ describe("auth", () => {
 
     it("returns 409 email_taken for duplicate email", async () => {
       const r = await api("POST", "/api/auth/register", {
-        body: { email: "e2e-auth@example.com", password: "correct horse battery", name: "Duplicate" },
+        body: { ...credentials, name: "Duplicate" },
       });
       expect(r).toMatchObject({ status: 409, body: { error: { code: "email_taken" } } });
     });
@@ -68,7 +74,7 @@ describe("auth", () => {
   describe("login", () => {
     it("logs in with correct credentials", async () => {
       const r = await api("POST", "/api/auth/login", {
-        body: { email: "e2e-auth@example.com", password: "correct horse battery" },
+        body: credentials,
       });
       expect(r.status).toBe(200);
       expect(r.body.user).not.toHaveProperty("password_hash");
@@ -77,7 +83,7 @@ describe("auth", () => {
 
     it("returns 401 unauthenticated for wrong password", async () => {
       const r = await api("POST", "/api/auth/login", {
-        body: { email: "e2e-auth@example.com", password: "wrongpassword" },
+        body: { ...credentials, password: "wrongpassword" },
       });
       expect(r.status).toBe(401);
       expect(r.body.error.code).toBe("unauthenticated");
@@ -85,7 +91,7 @@ describe("auth", () => {
 
     it("login failure message is identical for unknown and known emails", async () => {
       const a = await api("POST", "/api/auth/login", {
-        body: { email: "e2e-auth@example.com", password: "wrongpassword" },
+        body: { ...credentials, password: "wrongpassword" },
       });
       const b = await api("POST", "/api/auth/login", {
         body: { email: "nonexistent@example.com", password: "wrongpassword" },
@@ -95,16 +101,23 @@ describe("auth", () => {
   });
 
   describe("logout", () => {
+    async function freshToken() {
+      const login = await api("POST", "/api/auth/login", { body: credentials });
+      expect(login.status).toBe(200);
+      expect(login.body.token).toEqual(expect.any(String));
+      return login.body.token as string;
+    }
+
     it("logs out authenticated user with 204", async () => {
-      if (!token) return;
-      const r = await api("POST", "/api/auth/logout");
+      const r = await api("POST", "/api/auth/logout", { token: await freshToken() });
       expect(r.status).toBe(204);
     });
 
     it("rejects token after logout with 401", async () => {
-      if (!token) return;
-      await api("POST", "/api/auth/logout");
-      const r = await api("GET", "/api/me");
+      const session = { token: await freshToken() };
+      const logout = await api("POST", "/api/auth/logout", session);
+      expect(logout.status).toBe(204);
+      const r = await api("GET", "/api/me", session);
       expect(r.status).toBe(401);
       expect(r.body.error.code).toBe("unauthenticated");
     });
@@ -112,7 +125,6 @@ describe("auth", () => {
 
   describe("me", () => {
     it("returns user info with 200 when authenticated", async () => {
-      if (!token) return;
       const r = await api("GET", "/api/me");
       expect(r.status).toBe(200);
       expect(r.body.user).not.toHaveProperty("password_hash");
@@ -120,7 +132,7 @@ describe("auth", () => {
     });
 
     it("returns 401 unauthenticated when not authenticated", async () => {
-      const r = await api("GET", "/api/me");
+      const r = await api("GET", "/api/me", { token: null });
       expect(r.status).toBe(401);
       expect(r.body.error.code).toBe("unauthenticated");
     });
