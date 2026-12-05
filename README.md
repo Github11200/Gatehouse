@@ -83,12 +83,11 @@ For black-box tests, run the app and then the e2e suite:
 
 ```sh
 docker compose up -d --build
-BASE_URL=http://localhost:8080 npx vitest run test/e2e
+RUN_LIVE=1 BASE_URL=http://localhost:8080 npx vitest run test/e2e
 ```
 
 ## Known limitations
 
-- Login rate limiting is in process memory, so it is not shared across instances or restarts.
 - Webhook delivery is at-least-once across a crash; receivers should deduplicate by event ID. Retries stop after five attempts.
 - Cursors use `CURSOR_SECRET`, or a random per-process key if unset; without a configured stable secret, cursors fail across restarts and instances.
 - Payments are mocked; only the documented test card numbers are supported.

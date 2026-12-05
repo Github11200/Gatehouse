@@ -1,12 +1,17 @@
 import type { Client } from "../db/pool.js";
 
 // remaining = quantity - non-void tickets - units held by live pending orders.
-// An order past expires_at holds nothing, even before the sweeper marks it expired.
+// Use the statement's time so inventory reads after a lock wait don't see stale holds.
 export const REMAINING_SQL = `
-  tt.quantity
-  - (SELECT count(*) FROM tickets t WHERE t.ticket_type_id = tt.id AND t.status <> 'void')
-  - COALESCE((SELECT sum(oi.quantity) FROM order_items oi JOIN orders o ON o.id = oi.order_id
-               WHERE oi.ticket_type_id = tt.id AND o.status = 'pending' AND o.expires_at > now()), 0)`;
+  CASE WHEN tt.seated THEN
+    (SELECT count(*) FROM seats s LEFT JOIN orders so ON so.id = s.order_id
+      WHERE s.ticket_type_id = tt.id AND (s.status = 'available'
+         OR (s.status = 'held' AND so.status = 'pending' AND so.expires_at <= statement_timestamp())))
+  ELSE tt.quantity
+    - (SELECT count(*) FROM tickets t WHERE t.ticket_type_id = tt.id AND t.status <> 'void')
+    - COALESCE((SELECT sum(oi.quantity) FROM order_items oi JOIN orders o ON o.id = oi.order_id
+                  WHERE oi.ticket_type_id = tt.id AND o.status = 'pending' AND o.expires_at > statement_timestamp()), 0)
+  END`;
 
 export async function remainingByType(c: Client, ticketTypeIds: string[]): Promise<Map<string, number>> {
   if (ticketTypeIds.length === 0) return new Map();

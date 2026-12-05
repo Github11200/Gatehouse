@@ -1,6 +1,8 @@
 import type { Ctx } from "../context.js";
 import { tx } from "../db/pool.js";
 import { assertTransition, lockOrder } from "../domain/orders.js";
+import { releasePromoRedemption } from "../domain/promo.js";
+import { releaseOrderSeats } from "../domain/seats.js";
 import { promoteWaitlist } from "../domain/waitlist.js";
 import type { Stop } from "./index.js";
 
@@ -12,6 +14,8 @@ async function expireOne(ctx: Ctx, orderId: string): Promise<void> {
     if (!locked || locked.order.status !== "pending" || locked.status !== "expired") return;
     assertTransition(locked.order.status, "expired");
     await c.query("UPDATE orders SET status = 'expired', updated_at = now() WHERE id = $1", [orderId]);
+    if (locked.order.promo_code_id) await releasePromoRedemption(c, orderId);
+    await releaseOrderSeats(c, orderId);
     await promoteWaitlist(ctx, c, locked.items.map((i) => i.ticket_type_id));
   });
 }

@@ -99,6 +99,7 @@ export const presentTicket = (t: TicketRow, withCode = true) => ({
   status: t.status,
   seat: t.seat,
   price_cents: t.price_cents,
+  price_paid_cents: t.price_cents,
   fee_cents: t.fee_cents,
   tax_cents: t.tax_cents,
   refunded_cents: t.refunded_cents,

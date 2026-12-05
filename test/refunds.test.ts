@@ -27,7 +27,7 @@ it("balances the whole ledger during concurrent purchases and refunds, independe
   expect(page.status).toBe(200);
   expect(page.body.items).toHaveLength(1);
   expect(page.body.items[0]).toEqual({ id: expect.any(String), order_id: expect.any(String), type: "payment", amount_cents: 1450, created_at: expect.any(String) });
-  expect(page.body.summary).toEqual({ gross_cents: 17400, refunded_cents: 17400, net_cents: 0 });
+  expect(page.body.summary).toEqual({ gross_cents: 17400, refunded_cents: 17400, net_cents: 0, fees_cents: 0, tax_cents: 0 });
   expect(page.body.next_cursor).toEqual(expect.any(String));
   const rest = await t.api("GET", `${ledger}?cursor=${page.body.next_cursor}`, { token: owner.token });
   expect(rest.body.summary).toEqual(page.body.summary);
@@ -49,7 +49,7 @@ it("replays ten concurrent requests as one refund and rejects changed payloads",
   expectError(await refund(owner.token, orgId, paid.id, ids), 409, "invalid_order_state");
   const ledger = await t.api("GET", `/api/orgs/${orgId}/ledger`, { token: owner.token });
   expect(ledger.body.items.map((x: { type: string }) => x.type)).toEqual(["payment", "refund"]);
-  expect(ledger.body.summary).toEqual({ gross_cents: 5000, refunded_cents: 5000, net_cents: 0 });
+  expect(ledger.body.summary).toEqual({ gross_cents: 5000, refunded_cents: 5000, net_cents: 0, fees_cents: 0, tax_cents: 0 });
 });
 
 it("refunds nothing if any ticket fails and does not consume the failed key", async () => {

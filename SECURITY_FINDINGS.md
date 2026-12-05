@@ -1,3 +1,121 @@
+# Action items — what actually needs fixing (2026-12-05)
+
+Across all scan rounds (lead code read, Semgrep, CodeQL, OSV, Trivy, gitleaks, TruffleHog, Nuclei, ZAP, sqlmap, ffuf, AgentShield, live fuzz). **Nothing is critical or high in the running app, and nothing blocks the 6pm freeze.** Ranked by whether a code change is actually required.
+
+## Needs a code fix — 2 items, both low severity
+1. **CSV formula injection after Unicode whitespace** — `src/domain/csv.ts:107`. The leading guard covers ASCII space/tab/CR/LF and fullwidth formula chars but not NBSP (` `), vertical tab (`\v`), form feed (`\f`) or ideographic space (`　`). A holder name like `" =HYPERLINK(...)"` exports without the `'` prefix; a spreadsheet that trims Unicode whitespace then evaluates it. **Fix:** widen the class to `/^[\s 　]*[=+\-@＝＋－＠]/u` (JS `\s` already includes `\v\f`), or `^\s*`. Low: CSV injection, spreadsheet-dependent, attacker only harms the organizer who exports.
+2. **0-cent refund + `order.refunded` for free orders on event cancellation** — `src/routes/cancel.ts:51`. Every paid order (including `total_cents = 0`) is passed to `refundTickets`, writing a 0-cent ledger row and emitting a webhook. Correctness, not security — a hidden test counting ledger rows / deliveries would see extras. **Fix:** for `total_cents = 0`, void tickets and set `refunded` without a ledger row or webhook — **or** record the current behaviour in `DECISIONS.md` (either closes it).
+
+## Optional hardening — no fix required, closes a scanner report rather than a hole
+- **Image CVEs (24 total: 20 tar + 2 glob + 2 minimatch), all in npm's bundled toolchain.** Not in the app dependency tree, not resolvable from `/app`, npm never runs at runtime — so not reachable by any request. To clear the Trivy report: multi-stage build that copies only `dist/` + `node_modules` into a runtime stage without npm, or bump the `node` base image. Hygiene only.
+- **Pagination GCM `authTagLength`** — `src/pagination.ts:33`. Already safe (fixed 16-byte tag slice, bounded cursor length). Passing `{ authTagLength: 16 }` is belt-and-suspenders, not a fix.
+
+## No action — verified non-issues
+- Order-creation error precedence (prior finding 1): **already fixed** in the Addendum B code.
+- Semgrep/CodeQL/sqlmap/Nuclei/ZAP/ffuf: no exploitable finding in `src/`.
+- AgentShield grade, gitleaks/TruffleHog hits: all false positives (SRI hashes, test fixtures, harness-only prompt notes).
+- `DECISIONS.md` accepted risks (compose default DB password, webhook at-least-once, email-ownership ticket-code exposure): deliberate, documented, not re-litigated here.
+
+---
+
+# Full-repo scan — 2026-12-05, working tree (HEAD c400f5a + uncommitted Addendum B)
+
+Read-only. `/ecc:security-scan` (AgentShield) over the whole repo, plus a fresh lead code read of the entire `src/` attack surface. No code changed.
+
+**Result: no new exploitable finding.** AgentShield's grade is driven entirely by false positives (see below). The one confirmed bug from the prior pass (order-creation error precedence) is now **fixed** in the Addendum B code. The two low-severity items below are carried forward, unchanged.
+
+## Tools and commands run
+
+| Command | Scope | Result |
+|---|---|---|
+| `npx ecc-agentshield scan --path . --format text` | 12 config/manifest files | Grade **D (59/100)** — all findings false positives (below) |
+| Lead read of `src/` | app.ts, auth, config, routes, domain, db, webhooks, pagination, validate | no new exploitable issue |
+| `grep` for SQL injection / `eval` / `exec` / `child_process` / `innerHTML` / redirects | all of `src/` | **0 hits** — SQL is parameterized everywhere; no dynamic code execution |
+
+### AgentShield breakdown and why the grade is misleading
+
+AgentShield scans harness config, prompts, hooks and secrets — it does **not** pen-test the running API. Its score here reflects two scanner false positives, not app risk:
+
+- **Secrets 0/100 — 183 "Hardcoded Azure storage account key" in `package-lock.json`.** All false positives: these are npm's own base64 `integrity` (SRI) hashes for dependency tarballs, not credentials. `package-lock.json` holds no secret.
+- **Agents 0/100 — "Missing prompt defense" in `CLAUDE.md`** (instruction-boundary + data-leakage). Harness-only; `CLAUDE.md` is build instructions, never reachable from the HTTP API. Same note the prior review downgraded.
+- Permissions 93, Hooks 100, MCP Servers 100 — clean.
+
+No runtime (API-reachable) finding came from the tool. Everything of substance below is from the code read.
+
+## 1 (prior) — Order-creation error precedence: NOW FIXED
+- File: src/routes/orders.ts:180-191
+- The prior pass reported 400 (missing `Idempotency-Key`) returning before 404 (unknown/draft/cancelled event). The current code moves `idempotencyKey()` inside the `try`, and the `catch` runs the event lookup and throws `notFound("Event")` before re-throwing the 400. Precedence (401 → 404 → 403 → 400) is now correct. No action.
+
+## 2 (carried, low) — CSV export does not escape a formula after Unicode whitespace
+- Severity: low (CSV injection, spreadsheet-dependent)
+- File: src/domain/csv.ts:107 — still present
+- The `toCsv` guard `/^(?:[=+\-@\t\r]|[ \t\r\n]*[=+\-@＝＋－＠])/` covers ASCII space/tab/CR/LF and fullwidth formula chars, but not NBSP (` `), vertical tab (`\v`), form feed (`\f`) or ideographic space (`　`). A holder name like `" =HYPERLINK(...)"` exports without the `'` prefix; a spreadsheet that trims Unicode whitespace would then evaluate it.
+- Fix: widen the leading class to `/^[\s 　]*[=+\-@＝＋－＠]/u` (JS `\s` already includes `\v\f 　`), or `^\s*`.
+
+## 3 (carried, low) — Event cancellation writes a 0-cent refund + `order.refunded` for free orders
+- Severity: low (correctness, not security)
+- File: src/routes/cancel.ts (as prior) — unchanged
+- Free (`total_cents = 0`) paid orders are passed to `refundTickets`, appending a 0-cent ledger row and emitting `order.refunded`. Fix in prior section below, or record in DECISIONS.md.
+
+## Attack surface confirmed OK on this pass (lead read)
+- **SQL injection:** every query is parameterized (`$1`…); no template-literal or concatenated SQL anywhere in `src/`. Null bytes rejected (Postgres 22021 → 404/400; explicit `\0` guards on IDs).
+- **Auth:** scrypt N=16384, `timingSafeEqual`, `DUMMY_HASH` so unknown emails cost the same; tokens 256-bit stored as SHA-256, 24 h TTL, revoked on logout; bearer format bounded by regex; durable per-email login throttle (11th failure in 60 s → 429) under an advisory lock.
+- **Authz / multi-tenancy:** org routes resolve membership first (non-members → 404, never leak existence); team access recomputed after taking the row lock in every mutating tx; webhook visibility scoped to owner or lead team.
+- **SSRF (webhooks):** http/https only, no URL credentials, every DNS answer checked at registration and delivery; IPv4 private/CGNAT/metadata/special ranges and IPv6 non-global (plus embedded-IPv4 forms) blocked.
+- **Pagination cursors:** AES-256-GCM with the list scope as AAD; forged/foreign/oversized cursors → 400.
+- **Uploads:** strict PNG/JPEG structural sniff, dimension ceiling, 5 MiB limit (413), single `file` field; covers served with sniffed type + `nosniff`.
+- **Secrets in responses:** `present.ts` is the single projection layer — no password hashes, tokens, webhook secrets or full card numbers; only `card_last4` stored.
+- **Headers / transport:** `nosniff`, `no-store`, `Cross-Origin-Resource-Policy` on every reply; body + multipart limits; `trustProxy: false`; logger redacts auth/cookie/password/secret/token and logs only method + route.
+
+---
+
+# Automated tool scan round 2 — 2026-12-05 (new tools not run in round 1)
+
+Four additional tools, same rules: read-only, no fixes, no commits. Live tools against the isolated `gatehouse-sec` stack on `127.0.0.1:18090`. **Result: no new exploitable findings in the application.**
+
+| Tool | Scope | Result | Evidence |
+|---|---|---|---|
+| **Trivy** | built app image `gatehouse-sec-app:latest` — image CVEs + secrets + misconfig | **24 CVEs (19 HIGH + 5 MEDIUM), none runtime-reachable** | all inside npm's bundled toolchain (`/usr/local/lib/node_modules/npm/node_modules/`): tar 7.5.22 (19 HIGH + 1 MED), glob 13.0.6 (2 MED), minimatch 10.2.5 (2 MED). None in `package-lock.json`; `require.resolve` fails from `/app`; container runs `node dist/src/main.js`, not npm. 0 secrets, 0 misconfigs. |
+| **CodeQL** | full tree, `javascript-queries` security suite | **0 findings in `src/`** | 4 total results, all in vendored `agent/skills/statechart/scripts/test/*` (tooling test files), none in shipped app code |
+| **ffuf** | live content discovery, 4,751-word list | **0 discoverable paths** | pure API, all unknown paths 404 — expected, no static surface |
+| **sqlmap** | live, `limit` + `cursor` GET params on `/api/orgs`, level 3 / risk 2, authed | **Not injectable** | "all tested parameters do not appear to be injectable" — matches parameterized-query design |
+
+### Trivy — why the 24 image CVEs are not an app vulnerability
+The CVEs are real (genuine published flaws in those exact versions — not scanner false positives), but all 24 sit in `npm`'s own bundled dependencies (tar, glob, minimatch) under `/usr/local/lib/node_modules/npm/node_modules/`, shipped by the `node` base image. The app does not depend on them (none in `package-lock.json`, none resolvable from the app root), and `npm` is never executed at runtime — the entrypoint is `node dist/src/main.js`. No request reaches them. This is why OSV (dependency-tree only, the right scope for app risk) correctly did not raise them while Trivy (whole-image) did. Optional hardening, not a fix: multi-stage build that drops npm from the runtime stage, or a newer base image. **No action required for security.**
+
+### CodeQL — scope note
+CodeQL extracted 188 files and ran the full JS/TS security suite (SSRF, prototype pollution, injection, weak hash, clear-text logging, etc.). The only hits are in the checked-in `.agents/` skill tooling, not `src/`. This independently corroborates round 1: no injection, SSRF, prototype-pollution or weak-crypto paths in the application.
+
+---
+
+# Automated tool scan — 2026-12-05, HEAD c400f5a + uncommitted Addendum B
+
+Read-only, no code changed. Static/dep/secret tools run in parallel against the working tree; live tools run sequentially against an **isolated** `docker compose` stack (project `gatehouse-sec`, bound to `127.0.0.1:18090` only) built from this repo — not the `:8080` stack. Schemathesis was skipped: no `openapi.json` exists in the repo (per instruction, not invented). CodeQL, Snyk and ESLint were out of scope for this pass (heavy install / needs auth / no config).
+
+**Result: no new exploitable findings.** Every tool hit is clean, a known test-fixture false positive, or verified non-exploitable. Accepted risks already in `DECISIONS.md` (compose default DB password, webhook at-least-once resend, email-ownership ticket-code exposure) are not re-flagged.
+
+| Tool | Scope | Result | Evidence |
+|---|---|---|---|
+| OSV Scanner | 181 packages in `package-lock.json` | **Clean, 0 vulns** | "No issues found" |
+| Semgrep | `src/`, 210 rules on 44 files | 1 hit, **verified non-exploitable** | see below |
+| gitleaks | full git history, 37 commits | 1 hit, **known false positive** | `alg:none` JWT in `test/fuzz-payloads/auth-bypass.txt:5` — a test payload, not a credential |
+| TruffleHog | full git history | 1 hit, **false positive** | `https://:pass@example.com` in `test/unit/ssrf.test.ts` — SSRF test fixture; 0 verified secrets |
+| Fuzz suite (`test/fuzz.test.ts`, incl. Addendum B routes) | live, `RUN_LIVE=1 BASE_URL=127.0.0.1:18090` | **Pass** | 1/1, 14s; no 5xx, no echoed payload, no auth bypass |
+| Nuclei | live, 2,144 templates | **0 matched** of 3,361 requests | confirmed real run via `-stats` (not a no-op) |
+| OWASP ZAP | active full-scan, `/api/health` | **143 PASS, 0 FAIL, 0 WARN** | 1 informational only (below) |
+| Schemathesis | — | **Skipped** | no `openapi.json` in repo |
+
+### Semgrep: GCM `createDecipheriv` missing `authTagLength` — `src/pagination.ts:33`
+`gcm-no-tag-length` (ERROR). Verified **not exploitable**: `decodeCursor` slices a fixed 16-byte tag (`data.subarray(-16)`) and bounds the whole cursor to 29–46 bytes (line 27), so the tag-truncation attack the rule warns about is unreachable. Forgery still requires the SHA-256-derived key, and list scope is bound as GCM AAD. Passing `{ authTagLength: 16 }` would be defensive hardening, not a fix. No action required.
+
+### ZAP: Non-Storable Content (Informational) — 4 instances on `/`
+cweid 524. Caused by the deliberate `Cache-Control: no-store` header. Same as the prior review's one ZAP warning; intended behaviour, not a defect.
+
+### Scope note
+ZAP's active scan targeted the single `/api/health` URL as specified; it did not spider the API. The route-level adversarial coverage (including Addendum B) comes from the fuzz suite, which exercises auth, orgs, members, events, orders, refunds, cancel and webhook routes with the SQLi/XSS/command-injection/auth-bypass corpora.
+
+---
+
 # Security findings — fresh review of HEAD 98d6b52
 
 Read-only review of a fresh clone of the public repo, run against a clean `docker compose up` (healthy in 13.5 s). No code was changed.

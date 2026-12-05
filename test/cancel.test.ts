@@ -43,7 +43,7 @@ it("cancels the entire event without double-refunding or promoting its waitlist"
   expect((await t.api("GET", `/api/events/${eventId}`)).status).toBe(404);
   expect(await t.api("POST", `${base}/cancel`, { token: owner.token })).toMatchObject(error(409, "event_cancelled"));
   const ledger = await t.api("GET", `/api/orgs/${orgId}/ledger`, { token: owner.token });
-  expect(ledger.body.summary).toEqual({ gross_cents: 7500, refunded_cents: 7500, net_cents: 0 });
+  expect(ledger.body.summary).toEqual({ gross_cents: 7500, refunded_cents: 7500, net_cents: 0, fees_cents: 0, tax_cents: 0 });
   expect(ledger.body.items.map((e: { type: string; amount_cents: number }) => [e.type, e.amount_cents]))
     .toEqual([["payment", 7500], ["refund", 2500], ["refund", 5000]]);
 });
@@ -82,5 +82,5 @@ it("balances the ledger when payment and refund race event cancellation", async 
   expect([201, 409]).toContain(refund.status);
   const total = payment.status === 200 ? 7500 : 5000;
   const ledger = await t.api("GET", `/api/orgs/${orgId}/ledger`, { token: owner.token });
-  expect(ledger.body.summary).toEqual({ gross_cents: total, refunded_cents: total, net_cents: 0 });
+  expect(ledger.body.summary).toEqual({ gross_cents: total, refunded_cents: total, net_cents: 0, fees_cents: 0, tax_cents: 0 });
 });

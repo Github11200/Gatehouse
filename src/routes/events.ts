@@ -30,13 +30,24 @@ const TicketBody = z.object({
   name: nonEmpty().refine(noNul),
   price_cents: int(0, LIMITS.priceMax),
   fee_cents: int(0, LIMITS.feeCentsMax).optional(),
-  quantity: int(1, LIMITS.quantityMax),
+  quantity: int(1, LIMITS.quantityMax).optional(),
+  seats: z.array(z.string().regex(LIMITS.seatLabelPattern)).min(1).max(LIMITS.seatsMax).optional(),
+  max_per_order: int(1, LIMITS.maxPerOrderMax).optional(),
+  sales_start: timestamp.optional(),
+  sales_end: timestamp.optional(),
+}).strict().refine((body) => (body.quantity === undefined) !== (body.seats === undefined), "Provide quantity or seats, not both")
+  .refine((body) => !body.seats || new Set(body.seats.map((s) => s.toLowerCase())).size === body.seats.length, "Seat labels must be unique");
+const EventPatch = EventBody.partial();
+const TicketPatch = z.object({
+  name: nonEmpty().refine(noNul).optional(),
+  price_cents: int(0, LIMITS.priceMax).optional(),
+  fee_cents: int(0, LIMITS.feeCentsMax).optional(),
+  quantity: int(1, LIMITS.quantityMax).optional(),
+  seats: z.unknown().optional(),
   max_per_order: int(1, LIMITS.maxPerOrderMax).optional(),
   sales_start: timestamp.optional(),
   sales_end: timestamp.optional(),
 }).strict();
-const EventPatch = EventBody.partial();
-const TicketPatch = TicketBody.partial();
 const EmptyBody = z.strictObject({});
 
 const orgEvents = "/api/orgs/:orgId/events";
@@ -195,9 +206,15 @@ export function eventsRoutes(app: FastifyInstance, ctx: Ctx): void {
       requireActive(event);
       const id = newId("tt");
       await c.query(
-        `INSERT INTO ticket_types (id, event_id, name, price_cents, quantity, max_per_order, sales_start, sales_end, fee_cents)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-        [id, event.id, body.name, body.price_cents, body.quantity, body.max_per_order ?? LIMITS.maxPerOrderDefault, start, end, body.fee_cents ?? 0],
+        `INSERT INTO ticket_types (id, event_id, name, price_cents, quantity, max_per_order, sales_start, sales_end, fee_cents, seated)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        [id, event.id, body.name, body.price_cents, body.quantity ?? body.seats!.length, body.max_per_order ?? LIMITS.maxPerOrderDefault, start, end, body.fee_cents ?? 0, !!body.seats],
+      );
+      if (body.seats) await c.query(
+        `INSERT INTO seats (id, ticket_type_id, label, label_lower)
+         SELECT id, ticket_type_id, label, label_lower
+           FROM unnest($1::text[], $2::text[], $3::text[], $4::text[]) WITH ORDINALITY AS s(id, ticket_type_id, label, label_lower, n) ORDER BY n`,
+        [body.seats.map(() => newId("seat")), body.seats.map(() => id), body.seats, body.seats.map((s) => s.toLowerCase())],
       );
       return presentTicketType((await ticketTypes(c, event.id, id))[0]!);
     });
@@ -216,6 +233,7 @@ export function eventsRoutes(app: FastifyInstance, ctx: Ctx): void {
       const type = r.rows[0];
       if (!type) throw notFound("Ticket type");
       const body = parse(TicketPatch, req.body);
+      if (body.seats !== undefined || (type.seated && body.quantity !== undefined)) throw invalid("Seats and quantity cannot be changed for a seated ticket type");
       const start = body.sales_start ?? type.sales_start;
       const end = body.sales_end ?? type.sales_end;
       salesWindow(start, end);
@@ -260,5 +278,27 @@ export function eventsRoutes(app: FastifyInstance, ctx: Ctx): void {
     if (!event) throw notFound("Event");
     const types = await ticketTypes(ctx.db, event.id);
     return { event: presentEvent(event), ticket_types: types.map(presentTicketType) };
+  });
+
+  app.get<{ Params: { eventId: string; ttId: string } }>(`${publicEvents}/:eventId/ticket-types/:ttId/seats`, async (req) => {
+    const { eventId, ttId } = req.params;
+    if (!noNul(eventId) || !noNul(ttId)) throw notFound("Ticket type");
+    const type = await ctx.db.query(
+      `SELECT 1 FROM ticket_types tt JOIN events e ON e.id = tt.event_id
+       WHERE e.id = $1 AND tt.id = $2 AND e.status = 'published' AND tt.seated`, [eventId, ttId],
+    );
+    if (!type.rowCount) throw notFound("Ticket type");
+    const scope = `events:${eventId}:ticket-types:${ttId}:seats`;
+    const page = parsePage(req.query, secret, scope);
+    const seats = await ctx.db.query<{ seq: number; label: string; status: string }>(
+      `SELECT s.seq, s.label, CASE
+       WHEN (s.status = 'available' OR (s.status = 'held' AND o.status = 'pending' AND o.expires_at <= now()))
+         AND EXISTS (SELECT 1 FROM waitlist_entries w WHERE w.ticket_type_id = s.ticket_type_id) THEN 'held'
+       WHEN s.status = 'held' AND o.status = 'pending' AND o.expires_at <= now() THEN 'available'
+       ELSE s.status END AS status FROM seats s LEFT JOIN orders o ON o.id = s.order_id
+       WHERE s.ticket_type_id = $1 AND s.seq > $2 ORDER BY s.seq LIMIT $3`,
+      [ttId, page.after, page.limit + 1],
+    );
+    return toPage(seats.rows, page, secret, (s) => ({ label: s.label, status: s.status }), scope);
   });
 }

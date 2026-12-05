@@ -9,7 +9,7 @@ import { newId } from "../ids.js";
 import type { Stop } from "./index.js";
 
 const POLL_MS = 250;
-const BATCH_SIZE = 20;
+const MAX_IN_FLIGHT = 20;
 const LEASE_SECONDS = 60;
 
 type Job = {
@@ -22,7 +22,7 @@ type Job = {
   body: string;
 };
 
-async function claim(ctx: Ctx): Promise<Job[]> {
+async function claim(ctx: Ctx, limit: number): Promise<Job[]> {
   return tx(ctx.db, async (c) => {
     const result = await c.query<Job>(
       `WITH due AS (
@@ -37,7 +37,7 @@ async function claim(ctx: Ctx): Promise<Job[]> {
          FROM due WHERE o.webhook_id = due.webhook_id AND o.event_id = due.event_id
        RETURNING o.webhook_id, o.event_id, o.attempts, o.next_attempt_at::text AS lease,
                  due.url, due.secret, due.body`,
-      [BATCH_SIZE, LEASE_SECONDS],
+       [limit, LEASE_SECONDS],
     );
     return result.rows;
   });
@@ -128,24 +128,31 @@ async function deliver(ctx: Ctx, job: Job): Promise<void> {
 export function startOutbox(ctx: Ctx): Stop {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let inFlight: Promise<void>;
+  const deliveries = new Set<Promise<void>>();
+  let polling: Promise<void>;
 
   async function poll(): Promise<void> {
     try {
-      const jobs = await claim(ctx);
-      const results = await Promise.allSettled(jobs.map((job) => deliver(ctx, job)));
-      if (results.some((result) => result.status === "rejected")) console.error("Webhook attempt could not be persisted");
+      const capacity = MAX_IN_FLIGHT - deliveries.size;
+      if (capacity === 0) return;
+      for (const job of await claim(ctx, capacity)) {
+        const delivery = deliver(ctx, job)
+          .catch(() => { console.error("Webhook attempt could not be persisted"); })
+          .finally(() => { deliveries.delete(delivery); });
+        deliveries.add(delivery);
+      }
     } catch {
       console.error("Webhook outbox claim failed");
     } finally {
-      if (!stopped) timer = setTimeout(() => { inFlight = poll(); }, POLL_MS);
+      if (!stopped) timer = setTimeout(() => { polling = poll(); }, POLL_MS);
     }
   }
 
-  inFlight = poll();
+  polling = poll();
   return async () => {
     stopped = true;
     clearTimeout(timer);
-    await inFlight;
+    await polling;
+    await Promise.all(deliveries);
   };
 }

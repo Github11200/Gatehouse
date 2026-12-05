@@ -596,7 +596,9 @@ test("refunds are ticket-specific, atomic and idempotent; ledger totals span all
     { type: "payment", amount_cents: 2500 }, { type: "payment", amount_cents: 1250 },
     { type: "refund", amount_cents: 1250 }, { type: "refund", amount_cents: 1250 },
   ]);
-  expect(firstPage.summary).toEqual({ gross_cents: 3750, refunded_cents: 2500, net_cents: 1250 });
+  expect(firstPage.summary).toEqual({
+    gross_cents: 3750, refunded_cents: 2500, net_cents: 1250, fees_cents: 0, tax_cents: 0,
+  });
   expect(all.summary).toEqual(firstPage.summary);
 });
 
@@ -679,7 +681,7 @@ test("cancelling an event cancels holds, refunds checked-in tickets and does not
   await error(wait, { method: "POST", token: waiter.token }, 404, "not_found");
   await error(`${publicPath}/orders`, orderRequest(buyer.token, [line(tt.id, 1)]), 404, "not_found");
   expect((await page(`${org.path}/ledger`, owner.token)).summary).toEqual({
-    gross_cents: 1250, refunded_cents: 1250, net_cents: 0,
+    gross_cents: 1250, refunded_cents: 1250, net_cents: 0, fees_cents: 0, tax_cents: 0,
   });
 });
 
@@ -713,7 +715,7 @@ test("CSV import keeps valid rows, caps capacity and size, and exports safe atte
   const exported = await ok(`${attendees}.csv`, { token: staff.token, format: "csv" });
   expect(exported.contentType).toMatch(/^text\/csv\b/i);
   const [header, row] = exported.text.trimEnd().split(/\r?\n/);
-  expect(header.replaceAll('"', "")).toBe("ticket_id,email,name,ticket_type,status,checked_in_at");
+  expect(header.replaceAll('"', "")).toBe("ticket_id,email,name,ticket_type,seat,status,checked_in_at");
   expect(row).toContain(email);
   expect(row).not.toMatch(/,"?=1\+1(?:"|,)/);
   expect((await page(`${org.path}/ledger`, owner.token)).items).toEqual([]);
@@ -772,7 +774,7 @@ test("webhook management is owner-only and exposes a secret just once", async ()
   expect((await page(deliveries, owner.token)).items).toEqual([]);
   await pageErrors(hooks, owner.token);
   await pageErrors(deliveries, owner.token);
-  await error(deliveries, { token: staff.token }, 403, "forbidden");
+  await error(deliveries, { token: staff.token }, 404, "not_found");
   await error(`${other.path}/webhooks/${body.webhook.id}/deliveries`, { token: outsider.token }, 404, "not_found");
   await ok(hook, { method: "DELETE", token: owner.token }, 204);
   await error(deliveries, { token: owner.token }, 404, "not_found");

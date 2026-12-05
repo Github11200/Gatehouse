@@ -63,7 +63,7 @@ it("limits refunds and the complete ledger summary to led events", async () => {
   const ledger = await t.api("GET", `/api/orgs/${orgId}/ledger?limit=1`, { token: lead.token });
   expect(ledger.status).toBe(200);
   expect(ledger.body.items).toHaveLength(1);
-  expect(ledger.body.summary).toEqual({ gross_cents: 2500, refunded_cents: 2500, net_cents: 0 });
+  expect(ledger.body.summary).toEqual({ gross_cents: 2500, refunded_cents: 2500, net_cents: 0, fees_cents: 0, tax_cents: 0 });
   const ownerLedger = await t.api("GET", `/api/orgs/${orgId}/ledger`, { token: owner.token });
   expect(ownerLedger.body.summary.gross_cents).toBe(10000);
   const db = new pg.Client({ connectionString: t.config.databaseUrl });
@@ -74,7 +74,7 @@ it("limits refunds and the complete ledger summary to led events", async () => {
     await db.end();
   }
   const withLegacy = await t.api("GET", `/api/orgs/${orgId}/ledger`, { token: owner.token });
-  expect(withLegacy.body.summary.gross_cents).toBe(10123);
+  expect(withLegacy.body.summary.gross_cents).toBe(10000);
   expect(withLegacy.body.items).toHaveLength(7);
   const leadLedger = await t.api("GET", `/api/orgs/${orgId}/ledger`, { token: lead.token });
   expect(leadLedger.body.summary.gross_cents).toBe(2500);

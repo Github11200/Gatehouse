@@ -7,6 +7,7 @@ import type { Ctx } from "../context.js";
 import { tx, type Client } from "../db/pool.js";
 import { parseCsvRecords, toCsv } from "../domain/csv.js";
 import { lockTicketTypes, remainingByType } from "../domain/inventory.js";
+import { waitlistCount } from "../domain/waitlist.js";
 import { canCoverTeam, loadTeamAccess, lockTeamAccess, withTeamRead } from "../domain/teams.js";
 import { ApiError, invalid, notFound } from "../errors.js";
 import { newId, newTicketCode } from "../ids.js";
@@ -24,7 +25,7 @@ const exportBatchSize = 1000;
 
 type EventParams = { orgId: string; eventId: string };
 type ExportRow = Pick<TicketRow, "id" | "holder_email" | "holder_name" | "status" | "checked_in_at"> & {
-  seq: number; ticket_type: string;
+  seq: number; ticket_type: string; seat: string | null;
 };
 
 async function requireEvent(c: Client, { orgId, eventId }: EventParams, userId: string): Promise<string> {
@@ -36,13 +37,13 @@ async function requireEvent(c: Client, { orgId, eventId }: EventParams, userId: 
 }
 
 async function* exportCsv(ctx: Ctx, params: EventParams, userId: string, last: number): AsyncGenerator<string> {
-  yield toCsv([["ticket_id", "email", "name", "ticket_type", "status", "checked_in_at"]]) + "\r\n";
+  yield toCsv([["ticket_id", "email", "name", "ticket_type", "seat", "status", "checked_in_at"]]) + "\r\n";
   let after = 0;
   while (after < last) {
     const rows = await withTeamRead(ctx.db, async (c) => {
       await requireEvent(c, params, userId);
       const result = await c.query<ExportRow>(
-        `SELECT t.seq, t.id, t.holder_email, t.holder_name, tt.name AS ticket_type, t.status, t.checked_in_at
+         `SELECT t.seq, t.id, t.holder_email, t.holder_name, tt.name AS ticket_type, t.seat, t.status, t.checked_in_at
          FROM tickets t JOIN ticket_types tt ON tt.id = t.ticket_type_id
          WHERE t.event_id = $1 AND t.seq > $2 AND t.seq <= $3 ORDER BY t.seq LIMIT $4`,
         [params.eventId, after, last, exportBatchSize],
@@ -50,7 +51,7 @@ async function* exportCsv(ctx: Ctx, params: EventParams, userId: string, last: n
       return result.rows;
     });
     if (!rows.length) break;
-    yield toCsv(rows.map((t) => [t.id, t.holder_email, t.holder_name, t.ticket_type, t.status, iso(t.checked_in_at)])) + "\r\n";
+    yield toCsv(rows.map((t) => [t.id, t.holder_email, t.holder_name, t.ticket_type, t.seat ?? "", t.status, iso(t.checked_in_at)])) + "\r\n";
     after = rows[rows.length - 1]!.seq;
   }
 }
@@ -101,11 +102,11 @@ export function attendeesRoutes(app: FastifyInstance, ctx: Ctx): void {
       );
       if (!event.rows[0]) throw notFound("Event");
       if (event.rows[0].status === "cancelled") throw new ApiError("event_cancelled");
-      const types = await c.query<{ id: string; name: string }>(
-        "SELECT DISTINCT ON (name) id, name FROM ticket_types WHERE event_id = $1 ORDER BY name, seq",
+       const types = await c.query<{ id: string; name: string; seated: boolean }>(
+         "SELECT DISTINCT ON (name) id, name, seated FROM ticket_types WHERE event_id = $1 ORDER BY name, seq",
         [eventId],
       );
-      const typeIds = new Map(types.rows.map(({ id, name }) => [name, id]));
+       const typeIds = new Map(types.rows.map((type) => [type.name, type]));
       const needed = new Map<string, number>();
       const tickets: { email: string; name: string; typeId: string }[] = [];
       const errors: { row: number; reason: string }[] = [];
@@ -117,17 +118,18 @@ export function attendeesRoutes(app: FastifyInstance, ctx: Ctx): void {
         const { cells } = record;
         const [address, name, type] = cells;
         const parsedEmail = emailField.safeParse(address);
-        const typeId = typeIds.get(type);
+         const ticketType = typeIds.get(type);
         let reason: string;
         if (cells.length !== 3) reason = "Expected 3 columns";
         else if (address.length > LIMITS.csvEmailMax) reason = "Email too long";
         else if (!parsedEmail.success) reason = "Invalid email";
         else if (name.length > LIMITS.csvNameMax) reason = "Name too long";
         else if (!name.trim() || name.includes("\0")) reason = "Invalid name";
-        else if (!typeId) reason = "Unknown ticket type";
-        else {
-          tickets.push({ email: parsedEmail.data, name, typeId });
-          needed.set(typeId, (needed.get(typeId) ?? 0) + 1);
+         else if (!ticketType) reason = "Unknown ticket type";
+         else if (ticketType.seated) reason = "Seated ticket type cannot be imported";
+         else {
+           tickets.push({ email: parsedEmail.data, name, typeId: ticketType.id });
+           needed.set(ticketType.id, (needed.get(ticketType.id) ?? 0) + 1);
           continue;
         }
         errors.push({ row: i + 1, reason });
@@ -137,7 +139,7 @@ export function attendeesRoutes(app: FastifyInstance, ctx: Ctx): void {
         await lockTicketTypes(c, ids);
         const remaining = await remainingByType(c, ids);
         for (const [id, count] of needed) {
-          if (count > (remaining.get(id) ?? 0)) throw new ApiError("sold_out");
+          if (count > (remaining.get(id) ?? 0) || await waitlistCount(c, id) > 0) throw new ApiError("sold_out");
         }
         await c.query(
           `INSERT INTO tickets (id, event_id, ticket_type_id, holder_email, holder_name, code, price_cents)

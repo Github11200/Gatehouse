@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { addMember, createEvent, createOrg, setupEvent } from "./fixtures.js";
 import { register, startTestApp, type TestApp } from "./helpers.js";
+import { baselineJpeg } from "./image-fixtures.js";
 
 let t: TestApp;
 let owner: Awaited<ReturnType<typeof register>>;
@@ -9,7 +10,7 @@ let orgId: string;
 let eventId: string;
 let eventPath: string;
 const png = Uint8Array.from(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aR9sAAAAASUVORK5CYII=", "base64"));
-const jpeg = Uint8Array.of(0xff, 0xd8, 0xff, 0xd9);
+const jpeg = Uint8Array.from(baselineJpeg);
 const pngSignature = Buffer.from("89504e470d0a1a0a", "hex");
 const crc32Table = Array.from({ length: 256 }, (_, value) => {
   let crc = value;
@@ -35,9 +36,10 @@ function makePng(size: number) {
   ihdrData.writeUInt32BE(1, 4);
   ihdrData.set([8, 6, 0, 0, 0], 8);
   const ihdr = pngChunk("IHDR", ihdrData);
+  const idat = pngChunk("IDAT", Buffer.from([0x78, 0x01]));
   const iend = pngChunk("IEND", Buffer.alloc(0));
-  const ancillary = pngChunk("vpAg", Buffer.alloc(size - pngSignature.length - ihdr.length - iend.length - 12));
-  return Buffer.concat([pngSignature, ihdr, ancillary, iend]);
+  const ancillary = pngChunk("vpAg", Buffer.alloc(size - pngSignature.length - ihdr.length - idat.length - iend.length - 12));
+  return Buffer.concat([pngSignature, ihdr, idat, ancillary, iend]);
 }
 
 beforeAll(async () => {

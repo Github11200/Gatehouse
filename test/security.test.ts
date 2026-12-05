@@ -2,9 +2,9 @@ import { once } from "node:events";
 import { lookup } from "node:dns/promises";
 import { createServer } from "node:http";
 import { Writable } from "node:stream";
-import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, onTestFinished } from "vitest";
 import { buildApp } from "../src/app.js";
-import { loadConfig } from "../src/config.js";
+import { LIMITS, loadConfig } from "../src/config.js";
 import { createPool } from "../src/db/pool.js";
 import { sha256 } from "../src/ids.js";
 import { buyTickets, CARD_OK, order, setupEvent } from "./fixtures.js";
@@ -60,22 +60,23 @@ it("stores scrypt hashes, enforces password bounds, expires sessions and resets 
   const app = await buildApp({ db, config: t.config });
   onTestFinished(() => app.close());
   const login = (pw: string) => app.inject({ method: "POST", url: "/api/auth/login", payload: { email: email.toUpperCase(), password: pw } });
-  const now = Date.now();
-  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
-  try {
-    const failures = await Promise.all(Array.from({ length: 11 }, () => login("not-the-password")));
-    expect(failures.map((response) => response.statusCode).sort()).toEqual([...Array<number>(10).fill(401), 429]);
-    expect((await login(password)).statusCode).toBe(429);
-    clock.mockReturnValue(now + 60_000);
-    const loggedIn = await login(password);
-    expect(loggedIn.statusCode).toBe(200);
-    expect(loggedIn.json().user).toEqual(publicUser);
-    const me = await t.api("GET", "/api/me", { token: loggedIn.json().token });
-    expect(me).toMatchObject({ status: 200, body: { user: publicUser } });
-    expect(me.body).toEqual({ user: publicUser });
-  } finally {
-    clock.mockRestore();
-  }
+  const failures = await Promise.all(Array.from({ length: 11 }, () => login("not-the-password")));
+  expect(failures.map((response) => response.statusCode).sort()).toEqual([...Array<number>(10).fill(401), 429]);
+  await db.query(
+    "UPDATE login_failures SET failed_at = clock_timestamp() - make_interval(secs => $2) WHERE email_lower = $1",
+    [email.toLowerCase(), LIMITS.loginFailureWindowSeconds - 1],
+  );
+  expect((await login(password)).statusCode).toBe(429);
+  await db.query(
+    "UPDATE login_failures SET failed_at = clock_timestamp() - make_interval(secs => $2) WHERE email_lower = $1",
+    [email.toLowerCase(), LIMITS.loginFailureWindowSeconds + 1],
+  );
+  const loggedIn = await login(password);
+  expect(loggedIn.statusCode).toBe(200);
+  expect(loggedIn.json().user).toEqual(publicUser);
+  const me = await t.api("GET", "/api/me", { token: loggedIn.json().token });
+  expect(me).toMatchObject({ status: 200, body: { user: publicUser } });
+  expect(me.body).toEqual({ user: publicUser });
 });
 
 it("keeps passwords, tokens, webhook secrets and full cards out of logs and stores only card_last4", async () => {

@@ -81,7 +81,15 @@ export async function visibleOrder(c: Client, orderId: string, userId: string): 
   return { ...found, isBuyer };
 }
 
-export const presentOrderView = (o: OrderRow, items: OrderItemRow[]) => ({ ...presentOrder(o, items), status: effectiveStatus(o) });
+export async function orderPromoCode(c: Client, order: OrderRow): Promise<string | null> {
+  if (!order.promo_code_id) return null;
+  const result = await c.query<{ code: string }>("SELECT code FROM promo_codes WHERE id = $1", [order.promo_code_id]);
+  return result.rows[0]?.code ?? null;
+}
+
+export const presentOrderView = (o: OrderRow, items: OrderItemRow[], promoCode?: string | null) => ({
+  ...presentOrder(o, items, promoCode), status: effectiveStatus(o),
+});
 
 // Ticket codes go only to the buyer; staff views and webhooks never carry them.
 export const presentTickets = (tickets: TicketRow[], withCode: boolean) => tickets.map((t) => presentTicket(t, withCode));
@@ -93,8 +101,22 @@ export async function issueTickets(
   items: OrderItemRow[],
   holder: { email: string; name: string },
 ): Promise<TicketRow[]> {
-  const ids: string[] = [], types: string[] = [], codes: string[] = [], prices: number[] = [], fees: number[] = [], taxes: number[] = [];
+  const ids: string[] = [], types: string[] = [], codes: string[] = [], prices: number[] = [], fees: number[] = [], taxes: number[] = [], seatIds: (string | null)[] = [], labels: (string | null)[] = [];
+  const seats = new Map<string, { id: string; label: string }[]>();
+  const held = await c.query<{ ticket_type_id: string; id: string | null; label: string | null }>(
+    `SELECT tt.id AS ticket_type_id, s.id, s.label FROM ticket_types tt
+      LEFT JOIN seats s ON s.ticket_type_id = tt.id AND s.order_id = $1 AND s.status = 'held'
+      WHERE tt.id = ANY($2) AND tt.seated ORDER BY s.seq`,
+    [order.id, items.map((item) => item.ticket_type_id)],
+  );
+  for (const row of held.rows) {
+    const group = seats.get(row.ticket_type_id) ?? [];
+    if (row.id !== null && row.label !== null) group.push({ id: row.id, label: row.label });
+    seats.set(row.ticket_type_id, group);
+  }
   for (const item of items) {
+    const assigned = seats.get(item.ticket_type_id);
+    if (assigned && assigned.length !== item.quantity) throw new Error("Missing held seats for order");
     for (let i = 0; i < item.quantity; i++) {
       ids.push(newId("tkt"));
       types.push(item.ticket_type_id);
@@ -103,15 +125,22 @@ export async function issueTickets(
       prices.push(item.unit_price_cents - (item.unit_discount_cents ?? 0));
       fees.push(item.unit_fee_cents ?? 0);
       taxes.push(item.unit_tax_cents ?? 0);
+      seatIds.push(assigned?.[i]?.id ?? null);
+      labels.push(assigned?.[i]?.label ?? null);
     }
   }
   const r = await c.query<TicketRow>(
-    `INSERT INTO tickets (id, order_id, event_id, ticket_type_id, holder_email, holder_name, code, price_cents, fee_cents, tax_cents)
-     SELECT id, $1, $2, tt, $3, $4, code, price, fee, tax
-       FROM unnest($5::text[], $6::text[], $7::text[], $8::bigint[], $9::bigint[], $10::bigint[]) WITH ORDINALITY AS x(id, tt, code, price, fee, tax, n)
+    `INSERT INTO tickets (id, order_id, event_id, ticket_type_id, holder_email, holder_name, code, price_cents, fee_cents, tax_cents, seat)
+     SELECT id, $1, $2, tt, $3, $4, code, price, fee, tax, seat
+       FROM unnest($5::text[], $6::text[], $7::text[], $8::bigint[], $9::bigint[], $10::bigint[], $11::text[]) WITH ORDINALITY AS x(id, tt, code, price, fee, tax, seat, n)
       ORDER BY n
      RETURNING *`,
-    [order.id, order.event_id, holder.email, holder.name, ids, types, codes, prices, fees, taxes],
+    [order.id, order.event_id, holder.email, holder.name, ids, types, codes, prices, fees, taxes, labels],
+  );
+  if (seatIds.some(Boolean)) await c.query(
+    `UPDATE seats AS s SET status = 'sold', ticket_id = v.ticket_id
+       FROM unnest($1::text[], $2::text[]) AS v(id, ticket_id) WHERE s.id = v.id`,
+    [seatIds.filter(Boolean), ids.filter((_, i) => seatIds[i] !== null)],
   );
   return r.rows;
 }

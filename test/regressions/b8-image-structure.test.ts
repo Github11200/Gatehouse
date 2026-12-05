@@ -2,12 +2,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sniffImage } from "../../src/domain/image.js";
 import { setupEvent } from "../fixtures.js";
 import { startTestApp, type TestApp } from "../helpers.js";
+import { baselineJpeg } from "../image-fixtures.js";
 
 const png = Uint8Array.from(Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aR9sAAAAASUVORK5CYII=",
   "base64",
 ));
-const jpeg = Uint8Array.of(0xff, 0xd8, 0xff, 0xd9);
+const jpeg = Uint8Array.from(baselineJpeg);
 
 describe("image structure validation", () => {
   it("accepts minimal PNG and JPEG images", () => {

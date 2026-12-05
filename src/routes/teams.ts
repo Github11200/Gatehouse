@@ -82,15 +82,12 @@ export function teamsRoutes(app: FastifyInstance, ctx: Ctx): void {
       await requireMember(c, orgId, user.id);
       await lockTeamOrg(c, orgId);
       const access = await loadTeamAccess(c, orgId, user.id);
-      if (access.role !== "owner" && !access.leadTeamIds.length) {
-        const candidate = id.safeParse((req.body as { parent_team_id?: unknown } | null)?.parent_team_id);
-        if (candidate.success) await teamIn(c, orgId, candidate.data);
-        throw forbidden();
-      }
+      const candidate = id.safeParse((req.body as { parent_team_id?: unknown } | null)?.parent_team_id);
+      if (candidate.success) await teamIn(c, orgId, candidate.data);
+      if (access.role !== "owner" &&
+          (!candidate.success || !(await subtree(c, orgId, access.leadTeamIds)).includes(candidate.data))) throw forbidden();
       const body = parse(createBody, req.body);
       const parent = body.parent_team_id ?? null;
-      if (parent) await teamIn(c, orgId, parent);
-      if (access.role !== "owner" && (!parent || !(await subtree(c, orgId, access.leadTeamIds)).includes(parent))) throw forbidden();
       if (parent && await depth(c, orgId, parent) >= LIMITS.teamMaxDepth) throw new ApiError("team_too_deep", "Team is too deep");
       const { rows: [created] } = await c.query<Team>(
         "INSERT INTO teams (id, org_id, name, parent_team_id) VALUES ($1, $2, $3, $4) RETURNING *",
@@ -110,11 +107,12 @@ export function teamsRoutes(app: FastifyInstance, ctx: Ctx): void {
       await lockTeamOrg(c, orgId);
       const access = await loadTeamAccess(c, orgId, user.id);
       const current = await teamIn(c, orgId, teamId);
+      const candidate = id.safeParse((req.body as { parent_team_id?: unknown } | null)?.parent_team_id);
+      if (candidate.success) await teamIn(c, orgId, candidate.data);
       if (access.role !== "owner") throw forbidden();
       const body = parse(updateBody, req.body);
       const parent = body.parent_team_id === undefined ? current.parent_team_id : body.parent_team_id;
       if (parent) {
-        await teamIn(c, orgId, parent);
         const descendants = await subtree(c, orgId, [teamId]);
         if (descendants.includes(parent)) throw new ApiError("team_cycle", "Team parent creates a cycle");
         const { rows: [height] } = await c.query<{ height: number }>(
@@ -184,22 +182,17 @@ export function teamsRoutes(app: FastifyInstance, ctx: Ctx): void {
       await lockTeamOrg(c, orgId);
       const access = await loadTeamAccess(c, orgId, caller.id);
       await teamIn(c, orgId, teamId);
+      const candidate = id.safeParse((req.body as { user_id?: unknown } | null)?.user_id);
+      const user = candidate.success ? (await c.query<UserRow>(
+        `SELECT u.id, u.email, u.name, u.created_at FROM users u
+         JOIN memberships m ON m.user_id = u.id WHERE m.org_id = $1 AND u.id = $2`, [orgId, candidate.data],
+      )).rows[0] : undefined;
+      if (candidate.success && !user) throw notFound("Member");
       const managed = access.role === "owner" ? null : await subtree(c, orgId, access.leadTeamIds);
       if (managed && !managed.includes(teamId)) {
-        const candidate = id.safeParse((req.body as { user_id?: unknown } | null)?.user_id);
-        if (candidate.success) {
-          const { rows: [member] } = await c.query(
-            "SELECT 1 FROM memberships WHERE org_id = $1 AND user_id = $2", [orgId, candidate.data],
-          );
-          if (!member) throw notFound("Member");
-        }
         throw forbidden();
       }
       const body = parse(memberBody, req.body);
-      const { rows: [user] } = await c.query<UserRow>(
-        `SELECT u.id, u.email, u.name, u.created_at FROM users u
-         JOIN memberships m ON m.user_id = u.id WHERE m.org_id = $1 AND u.id = $2`, [orgId, body.user_id],
-      );
       if (!user) throw notFound("Member");
       const { rows: [existing] } = await c.query("SELECT 1 FROM team_memberships WHERE org_id = $1 AND team_id = $2 AND user_id = $3", [orgId, teamId, body.user_id]);
       if (existing) throw new ApiError("already_member", "User is already a member");

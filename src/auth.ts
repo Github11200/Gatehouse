@@ -1,7 +1,7 @@
 import { randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import type { FastifyRequest } from "fastify";
-import type { Role } from "./config.js";
+import { LIMITS, type Role } from "./config.js";
 import type { Ctx } from "./context.js";
 import type { Client } from "./db/pool.js";
 import { ApiError, forbidden, notFound } from "./errors.js";
@@ -11,39 +11,64 @@ import type { UserRow } from "./present.js";
 const scryptRaw = promisify(scryptCb) as (pw: string, salt: Buffer, len: number, opts: object) => Promise<Buffer>;
 const SCRYPT = { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 
-// Cap concurrent scrypt work so unauthenticated register/login floods cannot pin the CPU.
-// scrypt runs on libuv's threadpool; queueing here keeps that pool from being swamped.
-const SCRYPT_MAX_CONCURRENCY = 16;
-let scryptActive = 0;
-const scryptWaiters: Array<() => void> = [];
+// Active scrypt calls cannot be interrupted, but queued calls can be canceled.
+export class ScryptQueue {
+  private active = 0;
+  private readonly waiters: Array<() => void> = [];
 
-async function scrypt(pw: string, salt: Buffer, len: number, opts: object): Promise<Buffer> {
-  if (scryptActive >= SCRYPT_MAX_CONCURRENCY) {
-    await new Promise<void>((resolve) => scryptWaiters.push(resolve));
-    // Woken by a finishing call that handed its slot over; scryptActive already counts us.
-  } else {
-    scryptActive++;
-  }
-  try {
-    return await scryptRaw(pw, salt, len, opts);
-  } finally {
-    const next = scryptWaiters.shift();
-    if (next) next(); // Hand our slot to the next waiter without releasing it.
-    else scryptActive--;
+  constructor(private readonly maxActive: number, private readonly maxQueued: number) {}
+
+  async run<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (signal?.aborted) throw signal.reason;
+    if (this.active >= this.maxActive) {
+      if (this.waiters.length >= this.maxQueued)
+        throw new ApiError("rate_limited", "Too many password requests; try again later");
+      await new Promise<void>((resolve, reject) => {
+        const wake = () => {
+          signal?.removeEventListener("abort", cancel);
+          resolve();
+        };
+        const cancel = () => {
+          const index = this.waiters.indexOf(wake);
+          if (index !== -1) this.waiters.splice(index, 1);
+          reject(signal?.reason);
+        };
+        this.waiters.push(wake);
+        signal?.addEventListener("abort", cancel, { once: true });
+        if (signal?.aborted) cancel();
+      });
+      // The completing call handed its active slot to this waiter.
+    } else {
+      this.active++;
+    }
+    try {
+      if (signal?.aborted) throw signal.reason;
+      return await work();
+    } finally {
+      const next = this.waiters.shift();
+      if (next) next();
+      else this.active--;
+    }
   }
 }
 
-export async function hashPassword(pw: string): Promise<string> {
+const scryptQueue = new ScryptQueue(LIMITS.scryptMaxConcurrency, LIMITS.scryptMaxQueued);
+
+function scrypt(pw: string, salt: Buffer, len: number, opts: object, signal?: AbortSignal): Promise<Buffer> {
+  return scryptQueue.run(() => scryptRaw(pw, salt, len, opts), signal);
+}
+
+export async function hashPassword(pw: string, signal?: AbortSignal): Promise<string> {
   const salt = randomBytes(16);
-  const key = await scrypt(pw, salt, 32, SCRYPT);
+  const key = await scrypt(pw, salt, 32, SCRYPT, signal);
   return `scrypt$${SCRYPT.N}$${salt.toString("base64")}$${key.toString("base64")}`;
 }
 
-export async function verifyPassword(pw: string, stored: string): Promise<boolean> {
+export async function verifyPassword(pw: string, stored: string, signal?: AbortSignal): Promise<boolean> {
   const [alg, n, salt, key] = stored.split("$");
   if (alg !== "scrypt" || !salt || !key) return false;
   const expected = Buffer.from(key, "base64");
-  const got = await scrypt(pw, Buffer.from(salt, "base64"), expected.length, { ...SCRYPT, N: Number(n) });
+  const got = await scrypt(pw, Buffer.from(salt, "base64"), expected.length, { ...SCRYPT, N: Number(n) }, signal);
   return timingSafeEqual(expected, got);
 }
 

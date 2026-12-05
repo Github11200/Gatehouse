@@ -5,6 +5,8 @@ export const LIMITS = {
   tokenTtlSeconds: 24 * 60 * 60,
   loginFailureMax: 10,
   loginFailureWindowSeconds: 60,
+  scryptMaxConcurrency: 16,
+  scryptMaxQueued: 32,
   slugPattern: /^[a-z0-9-]{3,40}$/,
   pageDefault: 50,
   pageMax: 100,

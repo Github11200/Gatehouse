@@ -112,10 +112,10 @@ it("exports 10,000 tickets in every status, escapes spreadsheet formulas and omi
   const rows = parseCsv(result.body);
   expect(rows).toHaveLength(10_001);
   expect(rows.slice(0, 4)).toEqual([
-    ["ticket_id", "email", "name", "ticket_type", "status", "checked_in_at"],
-    ["export-1", "buyer@example.com", "'=1+1", "GA", "checked_in", "2030-06-01T22:00:00.000Z"],
-    ["export-2", "buyer@example.com", "'=1+1", "GA", "void", ""],
-    ["export-3", "buyer@example.com", "'=1+1", "GA", "valid", ""],
+    ["ticket_id", "email", "name", "ticket_type", "seat", "status", "checked_in_at"],
+    ["export-1", "buyer@example.com", "'=1+1", "GA", "", "checked_in", "2030-06-01T22:00:00.000Z"],
+    ["export-2", "buyer@example.com", "'=1+1", "GA", "", "void", ""],
+    ["export-3", "buyer@example.com", "'=1+1", "GA", "", "valid", ""],
   ]);
   expect(rows.at(-1)?.[0]).toBe("export-10000");
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseCsv, toCsv } from "../../src/domain/csv.js";
+import { parseCsv, parseCsvRecords, toCsv } from "../../src/domain/csv.js";
 import { ApiError } from "../../src/errors.js";
 
 describe("parseCsv", () => {
@@ -15,6 +15,32 @@ describe("parseCsv", () => {
   it("rejects an unterminated quoted field", () => {
     expect(() => parseCsv('a,"oops')).toThrow(new ApiError("validation_error", "Malformed CSV"));
     try { parseCsv('"oops'); } catch (error) { expect(error).toMatchObject({ code: "validation_error" }); }
+  });
+  it("recovers the next record after an unterminated quoted field", () => {
+    expect(parseCsvRecords(
+      "email,name,ticket_type\r\n" +
+      'first@example.com,"unterminated,GA\r\n' +
+      "last@example.com,Last,GA",
+    )).toEqual([
+      { cells: ["email", "name", "ticket_type"] },
+      { error: "Malformed CSV" },
+      { cells: ["last@example.com", "Last", "GA"] },
+    ]);
+  });
+  it("recovers a following record with a quoted name", () => {
+    expect(parseCsvRecords(
+      "email,name,ticket_type\r\n" +
+      'first@example.com,"unterminated\r\n' +
+      'last@example.com,"Last, Jr.",GA',
+    )).toEqual([
+      { cells: ["email", "name", "ticket_type"] },
+      { error: "Malformed CSV" },
+      { cells: ["last@example.com", "Last, Jr.", "GA"] },
+    ]);
+  });
+  it("preserves a valid multiline field containing a row-shaped line", () => {
+    const rows = [["email", "name", "ticket_type"], ["one@example.com", "First\nnext@example.com,Next,GA\nLast", "GA"]];
+    expect(parseCsv(toCsv(rows))).toEqual(rows);
   });
 });
 

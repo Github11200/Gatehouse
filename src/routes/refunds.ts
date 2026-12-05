@@ -22,7 +22,7 @@ const KEY_PATTERN = new RegExp(`^[\\x20-\\x7E]{1,${LIMITS.idempotencyKeyMax}}$`)
 
 type OrgParams = { orgId: string };
 type RefundParams = OrgParams & { orderId: string };
-type LedgerSummary = { gross_cents: number; refunded_cents: number };
+type LedgerSummary = { gross_cents: number; refunded_cents: number; fees_cents: number; tax_cents: number };
 
 export function refundsRoutes(app: FastifyInstance, ctx: Ctx): void {
   app.post<{ Params: RefundParams }>("/api/orgs/:orgId/orders/:orderId/refunds", async (req, reply) => {
@@ -91,23 +91,32 @@ export function refundsRoutes(app: FastifyInstance, ctx: Ctx): void {
       const scope = `orgs:${orgId}:ledger`;
       const page = parsePage(req.query, secret, scope);
       const { rows } = await c.query<LedgerSummary & ((LedgerEntryRow & { seq: number }) | { id: null })>(
-        `WITH scoped AS (
-           SELECT l.* FROM ledger_entries l WHERE l.org_id = $1
-            AND ($4::text[] IS NULL OR EXISTS (SELECT 1 FROM orders o JOIN events e ON e.id = o.event_id WHERE o.id = l.order_id AND e.team_id = ANY($4::text[])))
-         )
-         SELECT summary.*, entries.*
-           FROM (SELECT COALESCE(sum(amount_cents) FILTER (WHERE type = 'payment'), 0)::bigint AS gross_cents,
-                        COALESCE(sum(amount_cents) FILTER (WHERE type = 'refund'), 0)::bigint AS refunded_cents
-                   FROM scoped) summary
+         `WITH scoped_orders AS (
+            SELECT o.id, o.total_cents FROM orders o JOIN events e ON e.id = o.event_id
+             WHERE o.org_id = $1 AND o.paid_at IS NOT NULL
+               AND ($4::text[] IS NULL OR e.team_id = ANY($4::text[]))
+          ), scoped AS (
+            SELECT l.* FROM ledger_entries l WHERE l.org_id = $1
+             AND ($4::text[] IS NULL OR EXISTS (SELECT 1 FROM orders o JOIN events e ON e.id = o.event_id WHERE o.id = l.order_id AND e.team_id = ANY($4::text[])))
+          )
+          SELECT summary.*, entries.*
+            FROM (SELECT
+                    (SELECT COALESCE(sum(total_cents), 0)::bigint FROM scoped_orders) AS gross_cents,
+                    COALESCE(sum(t.refunded_cents) FILTER (WHERE t.status = 'void'), 0)::bigint AS refunded_cents,
+                    COALESCE(sum(t.fee_cents - CASE WHEN t.status = 'void'
+                      THEN LEAST(t.fee_cents, GREATEST(0, t.refunded_cents - t.price_cents - t.tax_cents))
+                      ELSE 0 END), 0)::bigint AS fees_cents,
+                    COALESCE(sum(t.tax_cents) FILTER (WHERE t.status <> 'void'), 0)::bigint AS tax_cents
+                  FROM tickets t JOIN scoped_orders o ON o.id = t.order_id) summary
             LEFT JOIN (SELECT id, seq, order_id, type, amount_cents, created_at
                          FROM scoped WHERE seq > $2 ORDER BY seq LIMIT $3) entries ON true
            ORDER BY entries.seq`,
         [orgId, page.after, page.limit + 1, access.role === "owner" ? null : access.leadTeamIds],
       );
-      const { gross_cents, refunded_cents } = rows[0]!;
+      const { gross_cents, refunded_cents, fees_cents, tax_cents } = rows[0]!;
       return {
         ...toPage(rows.filter((row) => row.id !== null), page, secret, presentLedgerEntry, scope),
-        summary: { gross_cents, refunded_cents, net_cents: gross_cents - refunded_cents },
+        summary: { gross_cents, refunded_cents, net_cents: gross_cents - refunded_cents, fees_cents, tax_cents },
       };
     });
   });

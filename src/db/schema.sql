@@ -241,7 +241,7 @@ CREATE TABLE IF NOT EXISTS promo_codes (
   code            text NOT NULL,
   discount_type   text NOT NULL CHECK (discount_type IN ('percent', 'amount')),
   discount_value  bigint NOT NULL,
-  max_redemptions integer,
+  max_redemptions bigint,
   ticket_type_ids text[] NOT NULL DEFAULT '{}',
   starts_at       timestamptz,
   ends_at         timestamptz,
@@ -249,6 +249,14 @@ CREATE TABLE IF NOT EXISTS promo_codes (
   created_at      timestamptz NOT NULL DEFAULT now(),
   UNIQUE (event_id, code)
 );
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_attribute
+             WHERE attrelid = 'promo_codes'::regclass AND attname = 'max_redemptions'
+               AND atttypid = 'integer'::regtype) THEN
+    ALTER TABLE promo_codes ALTER COLUMN max_redemptions TYPE bigint;
+  END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS promo_codes_event ON promo_codes(event_id, seq);
 
 -- One row per order that used a code. `released` flips true when the order expires or is
@@ -265,6 +273,8 @@ CREATE TABLE IF NOT EXISTS promo_redemptions (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS promo_redemptions_once ON promo_redemptions(promo_code_id, user_id) WHERE NOT released;
 CREATE INDEX IF NOT EXISTS promo_redemptions_code ON promo_redemptions(promo_code_id) WHERE NOT released;
+CREATE UNIQUE INDEX IF NOT EXISTS promo_redemptions_order ON promo_redemptions(order_id);
+CREATE INDEX IF NOT EXISTS seats_sold_ticket ON seats(ticket_id) WHERE status = 'sold';
 
 -- Append-only. Nothing updates or deletes a ledger row.
 CREATE TABLE IF NOT EXISTS ledger_entries (
@@ -286,6 +296,13 @@ CREATE TABLE IF NOT EXISTS refunds (
   ticket_ids   text[] NOT NULL,
   created_at   timestamptz NOT NULL DEFAULT now()
 );
+
+-- Pre-Addendum B orders charged only the subtotal, and refunds paid back the ticket price.
+UPDATE orders SET subtotal_cents = total_cents
+  WHERE total_cents > 0 AND subtotal_cents = 0 AND discount_cents = 0 AND fees_cents = 0 AND tax_cents = 0;
+UPDATE tickets t SET refunded_cents = t.price_cents
+  WHERE t.status = 'void' AND t.refunded_cents = 0 AND t.price_cents > 0 AND t.fee_cents = 0 AND t.tax_cents = 0
+    AND EXISTS (SELECT 1 FROM refunds r WHERE r.order_id = t.order_id AND t.id = ANY(r.ticket_ids));
 
 CREATE TABLE IF NOT EXISTS webhooks (
   id         text PRIMARY KEY,

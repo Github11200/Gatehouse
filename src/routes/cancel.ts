@@ -39,7 +39,9 @@ export function cancelRoutes(app: FastifyInstance, ctx: Ctx): void {
         "SELECT * FROM orders WHERE event_id = $1 ORDER BY id FOR UPDATE", [eventId],
       );
       const { rows: tickets } = await c.query<TicketRow>(
-        "SELECT * FROM tickets WHERE event_id = $1 AND status <> 'void' ORDER BY id FOR UPDATE", [eventId],
+        `SELECT * FROM tickets WHERE event_id = $1
+           AND (status <> 'void' OR refunded_cents < price_cents + fee_cents + tax_cents)
+         ORDER BY id FOR UPDATE`, [eventId],
       );
       const byOrder = new Map<string, TicketRow[]>();
       for (const ticket of tickets) {
@@ -48,7 +50,7 @@ export function cancelRoutes(app: FastifyInstance, ctx: Ctx): void {
         if (group) group.push(ticket);
         else byOrder.set(ticket.order_id, [ticket]);
       }
-      const paid = orders.filter((order) => order.status === "paid" || order.status === "partially_refunded");
+      const paid = orders.filter((order) => order.paid_at && byOrder.has(order.id));
       const items = await loadItems(c, paid.map((order) => order.id));
       for (const order of paid) {
         // Cancelling an event refunds everything paid, fees included.
@@ -57,10 +59,19 @@ export function cancelRoutes(app: FastifyInstance, ctx: Ctx): void {
       const pending = orders.filter((order) => order.status === "pending");
       for (const order of pending) assertTransition(order.status, "cancelled");
       if (pending.length) await c.query(
-        "UPDATE orders SET status = 'cancelled', updated_at = clock_timestamp() WHERE id = ANY($1)",
+        `UPDATE orders SET status = CASE WHEN expires_at <= clock_timestamp() THEN 'expired' ELSE 'cancelled' END,
+         updated_at = clock_timestamp() WHERE id = ANY($1)`,
+        [pending.map((order) => order.id)],
+      );
+      if (pending.length) await c.query(
+        "UPDATE promo_redemptions SET released = true WHERE order_id = ANY($1) AND NOT released",
         [pending.map((order) => order.id)],
       );
       await c.query("UPDATE tickets SET status = 'void' WHERE event_id = $1 AND status <> 'void'", [eventId]);
+      await c.query(
+        "UPDATE seats SET status = 'available', order_id = NULL, ticket_id = NULL WHERE ticket_type_id = ANY($1) AND status <> 'available'",
+        [typeIds],
+      );
       await c.query("DELETE FROM waitlist_entries WHERE ticket_type_id = ANY($1)", [typeIds]);
       const { rows: [cancelled] } = await c.query<EventRow>(
         "UPDATE events SET status = 'cancelled', updated_at = clock_timestamp() WHERE id = $1 RETURNING *", [eventId],

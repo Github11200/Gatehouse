@@ -30,11 +30,12 @@ const presentDelivery = (row: DeliveryRow) => ({
 });
 
 async function requireWebhookOwner(c: Client, { orgId, webhookId }: WebhookParams, userId: string): Promise<void> {
-  const access = await loadTeamAccess(c, orgId, userId);
   const hook = await c.query<{ lead_user_id: string | null }>("SELECT lead_user_id FROM webhooks WHERE org_id = $1 AND id = $2 AND deleted_at IS NULL", [orgId, webhookId]);
   if (!hook.rowCount) throw notFound("Webhook");
-  if (access.role !== "owner" && access.leadTeamIds.length === 0) throw forbidden();
-  if (access.role !== "owner" && hook.rows[0]!.lead_user_id !== userId) throw notFound("Webhook");
+  const access = await loadTeamAccess(c, orgId, userId);
+  if (access.role === "owner") return;
+  if (hook.rows[0]!.lead_user_id !== userId) throw notFound("Webhook");
+  if (access.leadTeamIds.length === 0) throw forbidden();
 }
 
 export function webhooksRoutes(app: FastifyInstance, ctx: Ctx): void {

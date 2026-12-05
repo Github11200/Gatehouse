@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vites
 import { createPool } from "../src/db/pool.js";
 import { emitWebhook } from "../src/webhooks/emit.js";
 import { startOutbox } from "../src/workers/outbox.js";
-import { createEvent } from "./fixtures.js";
+import { buyTickets, createEvent } from "./fixtures.js";
 import { register, startTestApp, type TestApp } from "./helpers.js";
 
 let t: TestApp;
@@ -48,13 +48,15 @@ it("returns the signing secret only at creation and paginates the webhook list",
   expect((await t.api("GET", hooks, { token })).body.items).toEqual([]);
 });
 
-async function receiver(statuses: number[]) {
+async function receiver(statuses: number[], beforeResponse?: () => Promise<void>) {
   const requests: { body: Buffer; method?: string; path?: string; headers: IncomingHttpHeaders; time: number }[] = [];
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
     requests.push({ body: Buffer.concat(chunks), method: req.method, path: req.url, headers: req.headers, time: performance.now() });
-    res.writeHead(statuses[requests.length - 1] ?? 204, { Location: "/redirected" }).end();
+    const status = statuses[requests.length - 1] ?? 204;
+    await beforeResponse?.();
+    res.writeHead(status, { Location: "/redirected" }).end();
   });
   server.listen(0, "127.0.0.1");
   onTestFinished(() => new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve())));
@@ -121,6 +123,39 @@ it("signs exact UTF-8 bytes and records exponential retries in the paginated his
   }
   expect(target.requests[1]!.time - target.requests[0]!.time).toBeGreaterThanOrEqual(180);
   expect(target.requests[2]!.time - target.requests[1]!.time).toBeGreaterThanOrEqual(380);
+});
+
+it("delivers a newly due job while an earlier receiver is still responding", async () => {
+  const slowResponse = Promise.withResolvers<void>();
+  const slow = await receiver([204], () => slowResponse.promise);
+  const slowHook = await createWebhook(slow.url);
+  try {
+    await enqueue(t.config, orgId);
+    await expect.poll(() => slow.requests.length).toBe(1);
+
+    const fast = await receiver([204]);
+    const fastHook = await createWebhook(fast.url);
+    const event = await enqueue(t.config, orgId);
+    await expect.poll(async () => (await t.api("GET", `${fastHook.path}/deliveries`, { token })).body.items,
+      { timeout: 3000 }).toMatchObject([{ event_id: event.id, attempt: 1, status_code: 204 }]);
+  } finally {
+    slowResponse.resolve();
+  }
+  await expect.poll(async () => (await t.api("GET", `${slowHook.path}/deliveries`, { token })).body.items.length)
+    .toBe(2);
+});
+
+it("delivers order.paid without admission codes", async () => {
+  const target = await receiver([204]);
+  await createWebhook(target.url);
+  const buyer = await register(t);
+  const { eventId, ticketTypes } = await createEvent(t, token, orgId);
+  const { order, tickets } = await buyTickets(t, buyer.token, eventId, ticketTypes[0].id);
+  await expect.poll(() => target.requests.length, { timeout: 3000 }).toBe(1);
+  const payload = JSON.parse(target.requests[0]!.body.toString());
+  expect(payload.data).toMatchObject({ order: { id: order.id }, tickets: [{ id: tickets[0].id }] });
+  expect(payload.data.tickets[0]).not.toHaveProperty("code");
+  expect(target.requests[0]!.body.toString()).not.toContain(tickets[0].code);
 });
 
 it("recovers a persisted lease only after expiry and delivers once with two dispatchers", async () => {
@@ -223,8 +258,8 @@ it("hides other tenants and nested resources before checking roles or request in
   expect((await t.api("POST", hooks, { token: outside.token, body: null })).status).toBe(404);
   expect((await t.api("POST", hooks, { token: staff.token, body: null })).status).toBe(403);
   expect((await t.api("GET", `${hooks}?limit=bad`, { token: staff.token })).status).toBe(403);
-  expect((await t.api("DELETE", hook.path, { token: staff.token })).status).toBe(403);
-  expect((await t.api("GET", `${hook.path}/deliveries`, { token: staff.token })).status).toBe(403);
+  expect((await t.api("DELETE", hook.path, { token: staff.token })).status).toBe(404);
+  expect((await t.api("GET", `${hook.path}/deliveries`, { token: staff.token })).status).toBe(404);
   expect((await t.api("GET", `${hooks}/missing/deliveries`, { token: staff.token })).status).toBe(404);
   const otherPath = hook.path.replace(orgId, otherOrg.body.org.id);
   expect((await t.api("GET", `${otherPath}/deliveries?limit=bad`, { token: outside.token })).status).toBe(404);

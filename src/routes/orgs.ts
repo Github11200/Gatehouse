@@ -4,7 +4,7 @@ import { requireMember, requireOwner, requireUser, roleIn } from "../auth.js";
 import { LIMITS, ROLES, type Role } from "../config.js";
 import type { Ctx } from "../context.js";
 import { tx, type Client } from "../db/pool.js";
-import { ApiError, forbidden, notFound } from "../errors.js";
+import { ApiError, forbidden, invalid, notFound } from "../errors.js";
 import { newId } from "../ids.js";
 import { parsePage, toPage } from "../pagination.js";
 import { presentOrg, presentUser, type OrgRow, type UserRow } from "../present.js";
@@ -97,12 +97,18 @@ export function orgsRoutes(app: FastifyInstance, ctx: Ctx): void {
       await requireOwner(c, orgId, caller.id);
       await lockOrg(c, orgId);
       await requireOwner(c, orgId, caller.id);
-      const { email, role } = parse(MemberEmail, req.body);
+      const emailRef = MemberEmail.pick({ email: true }).safeParse(req.body);
+      if (!emailRef.success) {
+        parse(MemberEmail, req.body);
+        throw invalid("email: Invalid email");
+      }
+      const referenceEmail = emailRef.data.email;
       const { rows: [user] } = await c.query<UserRow>(
         "SELECT id, email, name, created_at FROM users WHERE email_lower = $1",
-        [email.toLowerCase()],
+        [referenceEmail.toLowerCase()],
       );
       if (!user) throw notFound("User");
+      const { role } = parse(MemberEmail, req.body);
       const r = await c.query(
         `INSERT INTO memberships (org_id, user_id, role) VALUES ($1, $2, $3)
          ON CONFLICT (org_id, user_id) DO NOTHING`,

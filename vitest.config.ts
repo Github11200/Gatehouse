@@ -12,6 +12,7 @@ const liveSuites = [
 
 export default defineConfig({
   test: {
+    include: ["test/**/*.test.ts"],
     testTimeout: 30_000,
     hookTimeout: 60_000,
     // Preserve vitest's default excludes (node_modules, dist, etc) and add the

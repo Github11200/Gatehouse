@@ -5,10 +5,10 @@ Run from the repository root on the Docker host. The tests use plain `fetch`, cr
 ```sh
 docker compose up -d --build
 timeout 60 sh -c 'until curl -fsS --max-time 1 http://localhost:8080/api/health; do sleep 0.25; done'
-BASE_URL=http://localhost:8080 npx vitest run test/e2e
+RUN_LIVE=1 BASE_URL=http://localhost:8080 npx vitest run test/e2e
 ```
 
-The default is `http://localhost:8080`. For an alternate host, also set `QA_BASE_URL` to the same URL: this repo’s Vitest version can overwrite `BASE_URL` with Vite’s `/`. Failures print the request and response with sensitive values redacted. `UNBUILT / missing route` distinguishes the server’s generic route 404 from an implemented route’s resource 404. These tests still count and fail.
+The default is `http://localhost:8080`. For an alternate host, set `QA_BASE_URL` and include `RUN_LIVE=1`: this repo’s Vitest version can overwrite `BASE_URL` with Vite’s `/`. Failures print the request and response with sensitive values redacted. `UNBUILT / missing route` distinguishes the server’s generic route 404 from an implemented route’s resource 404. These tests still count and fail.
 
 ## Clean startup and restart persistence
 
@@ -70,7 +70,7 @@ The default run exercises registration, authorization, secret handling and the d
 network=$(docker inspect "$(docker compose ps -q app)" --format '{{range $name, $settings := .NetworkSettings.Networks}}{{$name}}{{end}}')
 gateway=$(docker network inspect "$network" --format '{{(index .IPAM.Config 0).Gateway}}')
 WEBHOOK_ALLOWED_HOSTS="$gateway" docker compose up -d --wait app
-QA_WEBHOOK_URL="http://$gateway:18081/gatehouse-qa" BASE_URL=http://localhost:8080 \
+QA_WEBHOOK_URL="http://$gateway:18081/gatehouse-qa" RUN_LIVE=1 BASE_URL=http://localhost:8080 \
   npx vitest run test/e2e -t 'webhook delivery signs'
 docker compose up -d --wait app
 ```

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { DUMMY_HASH, hashPassword, requireUser, verifyPassword } from "../auth.js";
 import { LIMITS } from "../config.js";
 import type { Ctx } from "../context.js";
-import type { Client } from "../db/pool.js";
+import { tx, type Client } from "../db/pool.js";
 import { ApiError } from "../errors.js";
 import { newId, newToken, sha256 } from "../ids.js";
 import { presentUser, type UserRow } from "../present.js";
@@ -18,39 +18,32 @@ const LoginBody = z.object({ email: z.string().max(320).refine(noNul), password:
 // durable and shared across app processes. Each failed login inserts one row; a count of
 // recent rows within loginFailureWindowSeconds >= loginFailureMax means the next attempt
 // (the 11th failure by default) and every attempt until the window passes returns 429.
-const windowMs = LIMITS.loginFailureWindowSeconds * 1000;
-
-// The window is measured against the application clock (Date.now()), matching the original
-// semantics: a failure is "recent" while now - failed_at < windowMs (strict), so an attempt
-// exactly windowMs later is allowed again. The rows live in Postgres, so the limit is durable
-// and shared across processes; only the "current time" reference comes from the app.
-function windowCutoff(now: number): string {
-  return new Date(now - windowMs).toISOString();
-}
-
-// Count failures for this email inside the window. Prunes expired rows for this email first,
-// opportunistically bounding the table without a separate sweeper.
-async function recentFailureCount(c: Client, key: string, now: number): Promise<number> {
-  const cutoff = windowCutoff(now);
+// Use the database clock for every decision so app processes agree on the window.
+// A failure is recent while now - failed_at < the configured window (strict).
+async function checkRateLimit(c: Client, key: string): Promise<Date> {
+  // clock_timestamp(), unlike now(), is evaluated after any transaction lock wait.
+  const { rows: [decision] } = await c.query<{ current_time: Date; n: number }>(
+    `WITH clock AS (SELECT clock_timestamp() AS current_time)
+     SELECT clock.current_time,
+            (SELECT count(*)::int FROM login_failures
+              WHERE email_lower = $1
+                AND failed_at > clock.current_time - make_interval(secs => $2)) AS n
+       FROM clock`,
+    [key, LIMITS.loginFailureWindowSeconds],
+  );
+  if (!decision) throw new Error("Database clock unavailable");
   await c.query(
     "DELETE FROM login_failures WHERE email_lower = $1 AND failed_at <= $2::timestamptz",
-    [key, cutoff],
+    [key, new Date(decision.current_time.getTime() - LIMITS.loginFailureWindowSeconds * 1000).toISOString()],
   );
-  const r = await c.query<{ n: number }>(
-    "SELECT count(*)::int AS n FROM login_failures WHERE email_lower = $1 AND failed_at > $2::timestamptz",
-    [key, cutoff],
-  );
-  return r.rows[0]?.n ?? 0;
-}
-
-async function checkRateLimit(c: Client, key: string, now: number): Promise<void> {
-  if ((await recentFailureCount(c, key, now)) >= LIMITS.loginFailureMax)
+  if (decision.n >= LIMITS.loginFailureMax)
     throw new ApiError("rate_limited", "Too many failed logins; try again later");
+  return decision.current_time;
 }
 
-async function issueToken(ctx: Ctx, userId: string): Promise<string> {
+async function issueToken(c: Client, userId: string): Promise<string> {
   const token = newToken();
-  await ctx.db.query(
+  await c.query(
     "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, now() + make_interval(secs => $3))",
     [sha256(token), userId, LIMITS.tokenTtlSeconds],
   );
@@ -60,37 +53,63 @@ async function issueToken(ctx: Ctx, userId: string): Promise<string> {
 export function authRoutes(app: FastifyInstance, ctx: Ctx): void {
   app.post("/api/auth/register", async (req, reply) => {
     const body = parse(RegisterBody, req.body);
-    const hash = await hashPassword(body.password);
-    const r = await ctx.db.query<UserRow>(
-      `INSERT INTO users (id, email, email_lower, name, password_hash) VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (email_lower) DO NOTHING RETURNING id, email, name, created_at`,
-      [newId("usr"), body.email, body.email.toLowerCase(), body.name, hash],
-    );
-    const user = r.rows[0];
-    if (!user) throw new ApiError("email_taken", "Email is already registered");
-    const token = await issueToken(ctx, user.id);
-    return reply.status(201).send({ user: presentUser(user), token });
+    const abort = new AbortController();
+    const onClose = () => abort.abort();
+    reply.raw.once("close", onClose);
+    if (reply.raw.destroyed) abort.abort();
+    try {
+      const hash = await hashPassword(body.password, abort.signal);
+      if (abort.signal.aborted) throw abort.signal.reason;
+      const r = await ctx.db.query<UserRow>(
+        `INSERT INTO users (id, email, email_lower, name, password_hash) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (email_lower) DO NOTHING RETURNING id, email, name, created_at`,
+        [newId("usr"), body.email, body.email.toLowerCase(), body.name, hash],
+      );
+      const user = r.rows[0];
+      if (!user) throw new ApiError("email_taken", "Email is already registered");
+      const token = await issueToken(ctx.db, user.id);
+      return reply.status(201).send({ user: presentUser(user), token });
+    } finally {
+      reply.raw.off("close", onClose);
+    }
   });
 
-  app.post("/api/auth/login", async (req) => {
+  app.post("/api/auth/login", async (req, reply) => {
     const body = parse(LoginBody, req.body);
     const key = body.email.trim().toLowerCase();
-    await checkRateLimit(ctx.db, key, Date.now());
-    const r = await ctx.db.query<UserRow & { password_hash: string }>(
-      "SELECT id, email, name, created_at, password_hash FROM users WHERE email_lower = $1",
-      [key],
-    );
-    const row = r.rows[0];
-    const ok = await verifyPassword(body.password, row?.password_hash ?? (await DUMMY_HASH));
-    // Other login attempts can finish while this request awaits scrypt, so re-check.
-    const now = Date.now();
-    await checkRateLimit(ctx.db, key, now);
-    if (!row || !ok) {
-      await ctx.db.query("INSERT INTO login_failures (email_lower, failed_at) VALUES ($1, $2::timestamptz)", [key, new Date(now).toISOString()]);
-      throw new ApiError("unauthenticated", "Invalid email or password");
+    const abort = new AbortController();
+    const onClose = () => abort.abort();
+    reply.raw.once("close", onClose);
+    if (reply.raw.destroyed) abort.abort();
+    try {
+      if (abort.signal.aborted) throw abort.signal.reason;
+      await checkRateLimit(ctx.db, key);
+      if (abort.signal.aborted) throw abort.signal.reason;
+      const r = await ctx.db.query<UserRow & { password_hash: string }>(
+        "SELECT id, email, name, created_at, password_hash FROM users WHERE email_lower = $1",
+        [key],
+      );
+      const row = r.rows[0];
+      const ok = await verifyPassword(body.password, row?.password_hash ?? (await DUMMY_HASH), abort.signal);
+      if (abort.signal.aborted) throw abort.signal.reason;
+      // This transaction serializes final decisions for the normalized email across all app processes.
+      const result = await tx(ctx.db, async (c) => {
+        await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))", [key]);
+        if (abort.signal.aborted) throw abort.signal.reason;
+        const now = await checkRateLimit(c, key);
+        if (abort.signal.aborted) throw abort.signal.reason;
+        if (!row || !ok) {
+          await c.query("INSERT INTO login_failures (email_lower, failed_at) VALUES ($1, $2::timestamptz)", [key, now.toISOString()]);
+          return { failed: true as const };
+        }
+        const token = await issueToken(c, row.id);
+        return { failed: false as const, user: presentUser(row), token };
+      });
+      if (result.failed) throw new ApiError("unauthenticated", "Invalid email or password");
+      return { user: result.user, token: result.token };
+    } finally {
+      reply.raw.off("close", onClose);
     }
-    const token = await issueToken(ctx, row.id);
-    return { user: presentUser(row), token };
   });
 
   app.post("/api/auth/logout", async (req, reply) => {

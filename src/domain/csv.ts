@@ -6,6 +6,15 @@ export function parseCsvRecords(text: string): CsvRecord[] {
   if (text.startsWith("\uFEFF")) text = text.slice(1);
   if (text.length === 0) return [];
 
+  // From each position inside a quoted field, find the first unescaped quote.
+  // Build the index once so malformed rows cannot cause repeated suffix scans.
+  const nextQuote = new Int32Array(text.length + 2);
+  nextQuote[text.length] = nextQuote[text.length + 1] = -1;
+  for (let i = text.length - 1; i >= 0; i--) {
+    if (text[i] !== '"') nextQuote[i] = nextQuote[i + 1];
+    else nextQuote[i] = text[i + 1] === '"' ? nextQuote[i + 2] : i;
+  }
+
   const rows: CsvRecord[] = [];
   let row: string[] = [];
   let field = "";
@@ -45,7 +54,12 @@ export function parseCsvRecords(text: string): CsvRecord[] {
         field += char;
       }
     } else if (char === '"') {
-      if (!atStart || closed) malformed = true;
+      const end = nextQuote[i + 1];
+      const following = text[end + 1];
+      // If the quote cannot close legally, report this physical line and try
+      // the next one. Syntactically valid multiline fields still take priority.
+      if (!atStart || closed || end < 0 ||
+          (following !== undefined && following !== "," && following !== "\n" && following !== "\r")) malformed = true;
       else {
         quoted = true;
         atStart = false;

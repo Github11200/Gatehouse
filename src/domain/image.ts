@@ -4,6 +4,7 @@ export function sniffImage(buf: Buffer): "image/png" | "image/jpeg" | null {
   if (buf.length >= PNG_SIGNATURE.length && buf.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) {
     let offset = PNG_SIGNATURE.length;
     let hasIhdr = false;
+    let hasIdat = false;
     while (offset + 12 <= buf.length) {
       const length = buf.readUInt32BE(offset);
       const type = buf.toString("ascii", offset + 4, offset + 8);
@@ -17,7 +18,8 @@ export function sniffImage(buf: Buffer): "image/png" | "image/jpeg" | null {
         return null;
       }
 
-      if (type === "IEND") return length === 0 && end === buf.length ? "image/png" : null;
+      if (type === "IDAT" && length > 0) hasIdat = true;
+      if (type === "IEND") return hasIhdr && hasIdat && length === 0 && end === buf.length ? "image/png" : null;
       offset = end;
     }
     return null;
@@ -25,7 +27,59 @@ export function sniffImage(buf: Buffer): "image/png" | "image/jpeg" | null {
   if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
     let end = buf.length;
     while (end > 0 && buf[end - 1] === 0) end--;
-    if (end >= 4 && buf[end - 2] === 0xff && buf[end - 1] === 0xd9) return "image/jpeg";
+    if (end < 4 || buf[end - 2] !== 0xff || buf[end - 1] !== 0xd9) return null;
+
+    let offset = 2;
+    let frameComponents = 0;
+    let inScan = false;
+    let hasScanData = false;
+    while (offset < end) {
+      if (buf[offset] !== 0xff) {
+        if (!inScan) return null;
+        hasScanData = true;
+        offset++;
+        continue;
+      }
+
+      while (offset < end && buf[offset] === 0xff) offset++;
+      if (offset >= end) return null;
+      const marker = buf[offset++];
+      if (marker === 0x00) {
+        if (!inScan) return null;
+        hasScanData = true;
+        continue;
+      }
+      if (marker >= 0xd0 && marker <= 0xd7) {
+        if (!inScan) return null;
+        continue;
+      }
+      if (marker === 0xd9) return offset === end && hasScanData ? "image/jpeg" : null;
+      inScan = false;
+      if (marker === 0xd8) return null;
+      if (marker === 0x01) continue;
+      if (offset + 2 > end) return null;
+
+      const segmentLength = buf.readUInt16BE(offset);
+      if (segmentLength < 2 || offset + segmentLength > end) return null;
+
+      if ((marker >= 0xc0 && marker <= 0xcf) && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        if (segmentLength < 8) return null;
+        const precision = buf[offset + 2];
+        const components = buf[offset + 7];
+        if (precision < 2 || precision > 16 ||
+            buf.readUInt16BE(offset + 3) === 0 || buf.readUInt16BE(offset + 5) === 0 ||
+            components === 0 ||
+            segmentLength !== 8 + 3 * components) return null;
+        frameComponents = components;
+      }
+      if (marker === 0xda) {
+        if (segmentLength < 6) return null;
+        const components = buf[offset + 2];
+        if (components === 0 || components > frameComponents || segmentLength !== 6 + 2 * components) return null;
+        inScan = true;
+      }
+      offset += segmentLength;
+    }
   }
   return null;
 }
