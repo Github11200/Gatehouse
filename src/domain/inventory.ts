@@ -22,6 +22,19 @@ export async function remainingByType(c: Client, ticketTypeIds: string[]): Promi
   return new Map(r.rows.map((row) => [row.id, row.remaining]));
 }
 
+// Remaining stock plus waitlist length in one round trip, for the order path that runs under the
+// ticket-type lock. Call it as its own statement after lockTicketTypes, never inside the FOR UPDATE
+// statement: a new statement takes a fresh snapshot, so it sees every hold committed before the lock.
+export async function availabilityByType(c: Client, ticketTypeIds: string[]): Promise<Map<string, { remaining: number; waitlisted: number }>> {
+  const r = await c.query<{ id: string; remaining: number; waitlisted: number }>(
+    `SELECT tt.id, (${REMAINING_SQL})::int AS remaining,
+            (SELECT count(*) FROM waitlist_entries w WHERE w.ticket_type_id = tt.id)::int AS waitlisted
+       FROM ticket_types tt WHERE tt.id = ANY($1)`,
+    [ticketTypeIds],
+  );
+  return new Map(r.rows.map((row) => [row.id, { remaining: row.remaining, waitlisted: row.waitlisted }]));
+}
+
 // Every write that changes inventory locks its ticket types first, in id order
 // (so two transactions never deadlock), then reads remaining inside the lock.
 export async function lockTicketTypes(c: Client, ticketTypeIds: string[]): Promise<void> {

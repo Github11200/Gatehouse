@@ -321,3 +321,73 @@ describe.skipIf(!reachable)("live Addendum B races", () => {
     }, 120_000);
   }
 });
+
+// The thinnest p95 margin: many clients ordering one ticket type queue on its row lock.
+// Measured like test/perf/load.ts: closed loop, one request in flight per client.
+describe.skipIf(!reachable)("hot ticket type under 50 concurrent clients", () => {
+  const CLIENTS = 50;
+  const P95_BUDGET_MS = 500;
+  let t: TestApp;
+
+  beforeAll(() => { t = makeLiveApp(); });
+
+  type Result = { status: number; code?: string; ms: number };
+  async function closedLoop(count: number, send: (i: number) => Promise<{ status: number; body: any }>) {
+    let next = 0;
+    const results: Result[] = [];
+    await Promise.all(Array.from({ length: CLIENTS }, async () => {
+      for (let i = next++; i < count; i = next++) {
+        const start = performance.now();
+        const { status, body } = await send(i);
+        results.push({ status, code: body?.error?.code, ms: performance.now() - start });
+      }
+    }));
+    return results;
+  }
+  const p95 = (results: Result[], label = "") => {
+    const value = results.map((r) => r.ms).sort((a, b) => a - b)[Math.ceil(results.length * 0.95) - 1]!;
+    if (label) console.info(`${label}: p95 ${value.toFixed(1)} ms over ${results.length} requests`);
+    return value;
+  };
+
+  async function hotEvent(quantity: number) {
+    const { eventId, ticketTypes: [hot] } = await setupEvent(t, [{ name: "Hot", quantity, price_cents: 2500, max_per_order: 10 }]);
+    const buyers = await Promise.all(Array.from({ length: CLIENTS }, () => register(t, "Hot Buyer")));
+    const send = (i: number) =>
+      order(t, buyers[i % CLIENTS]!.token, eventId, [{ ticket_type_id: hot!.id, quantity: 1 }], `hot-${eventId}-${i}`);
+    const remaining = async () => (await t.api("GET", `/api/events/${eventId}`)).body.ticket_types[0].remaining as number;
+    return { eventId, send, remaining };
+  }
+
+  it("keeps order creation p95 under 500 ms with 50 buyers on one ticket type, and holds exactly what it sold", async () => {
+    const quantity = 2000;
+    const { send, remaining } = await hotEvent(quantity);
+    const warmup = await closedLoop(100, send);
+    const measured = await closedLoop(1000, (i) => send(i + 100));
+
+    expect(warmup.every((r) => r.status === 201)).toBe(true);
+    expect(measured.filter((r) => r.status !== 201)).toEqual([]);
+    expect(p95(measured, "hot order create")).toBeLessThan(P95_BUDGET_MS);
+    expect(await remaining()).toBe(quantity - 1100);
+  }, 120_000);
+
+  it("sells out a hot ticket type under load: exactly the stock wins, the rest get 409 sold_out, p95 under 500 ms", async () => {
+    const quantity = 200;
+    const { send, remaining } = await hotEvent(quantity);
+    const results = await closedLoop(300, send);
+
+    expect(results.filter((r) => r.status === 201)).toHaveLength(quantity);
+    expect(results.filter((r) => r.status === 409 && r.code === "sold_out")).toHaveLength(100);
+    expect(p95(results, "hot sell-out")).toBeLessThan(P95_BUDGET_MS);
+    expect(await remaining()).toBe(0);
+  }, 120_000);
+
+  it("keeps public event reads under 500 ms p95 while 50 clients order the same hot ticket type", async () => {
+    const { eventId, send } = await hotEvent(5000);
+    // Even indexes order, odd indexes read the event the orders are queueing on.
+    const results = await closedLoop(1000, (i) => i % 2 === 0 ? send(i) : t.api("GET", `/api/events/${eventId}`));
+    expect(results.filter((r) => r.status !== 201 && r.status !== 200)).toEqual([]);
+    expect(results.filter((r) => r.status === 201)).toHaveLength(500);
+    expect(p95(results.filter((r) => r.status === 200), "event reads during hot orders")).toBeLessThan(P95_BUDGET_MS);
+  }, 120_000);
+});

@@ -4,7 +4,7 @@ import { requireMember, requireUser, type AuthedUser } from "../auth.js";
 import { CARDS, LIMITS } from "../config.js";
 import type { Ctx } from "../context.js";
 import { tx, type Client } from "../db/pool.js";
-import { lockTicketTypes, remainingByType } from "../domain/inventory.js";
+import { availabilityByType, lockTicketTypes } from "../domain/inventory.js";
 import { orderTotals, priceUnit } from "../domain/pricing.js";
 import {
   assertTransition, issueTickets, loadItems, lockOrder, noNul, presentOrderView, presentTickets,
@@ -12,7 +12,7 @@ import {
 } from "../domain/orders.js";
 import { checkPromoRedemptions, insertPromoRedemption, lockAndValidatePromo, promoDiscount, releasePromoRedemption } from "../domain/promo.js";
 import { lockAndValidateSeats, holdSeats, releaseOrderSeats } from "../domain/seats.js";
-import { promoteWaitlist, waitlistCount } from "../domain/waitlist.js";
+import { promoteWaitlist } from "../domain/waitlist.js";
 import { canCoverTeam, loadTeamAccess, withTeamRead } from "../domain/teams.js";
 import { ApiError, forbidden, invalid, notFound } from "../errors.js";
 import { newId, sha256 } from "../ids.js";
@@ -101,9 +101,10 @@ async function createOrder(ctx: Ctx, c: Client, eventId: string, lines: Line[], 
     }
   }
   if (!seatsAvailable) throw new ApiError("seat_unavailable", "Seat is not available");
-  const remaining = await remainingByType(c, ids);
+  const stock = await availabilityByType(c, ids);
   for (const l of lines) {
-    if ((!l.seats && l.quantity > (remaining.get(l.ticket_type_id) ?? 0)) || (await waitlistCount(c, l.ticket_type_id)) > 0) {
+    const { remaining = 0, waitlisted = 0 } = stock.get(l.ticket_type_id) ?? {};
+    if ((!l.seats && l.quantity > remaining) || waitlisted > 0) {
       throw new ApiError("sold_out", "Not enough tickets left");
     }
   }

@@ -90,7 +90,7 @@ State: ready to submit. Only the submission email is pending (ACCEPTANCE.md M3).
 | `npm run typecheck` | clean |
 | `npx vitest run` (non-live) | 48 files, 627 tests, all pass (was 40 files / 294) |
 | New edge suites | edge-auth 29, edge-precedence 32, edge-teams 39, edge-money 39, edge-promo 36, edge-seats 38, edge-transfers 27, edge-io 71 |
-| Live, clean `docker compose up` (`RUN_LIVE=1 BASE_URL=http://localhost:8080`) | test/e2e 43/43, test/live-concurrency 8/8, test/fuzz 1/1 |
+| Live, clean `docker compose up` (`RUN_LIVE=1 BASE_URL=http://localhost:8080`) | test/e2e 43/43, test/live-concurrency 11/11 (incl. 3 hot ticket type load tests), test/fuzz 1/1 |
 | Verify walkthrough (`.claude/skills/verify/walkthrough.sh main\|expiry\|webhook`) | 154/154, 11/11, 21/21 |
 | Startup, `down -v` to health 200 | 12.0 s; data survives `restart`, `down -v` empties it |
 | Load (test/perf/load.ts, 50 workers, 1,000 requests per route, 0 errors) | every p95 under 500 ms; worst 403.56 ms (order create, all on one ticket type) |

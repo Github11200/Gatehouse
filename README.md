@@ -182,7 +182,7 @@ Live suites run over HTTP against the real stack:
 ```sh
 docker compose up -d --build --wait
 RUN_LIVE=1 BASE_URL=http://localhost:8080 npx vitest run test/e2e                      # black-box contract, 43/43
-RUN_LIVE=1 BASE_URL=http://localhost:8080 npx vitest run test/live-concurrency.test.ts  # races, 8/8
+RUN_LIVE=1 BASE_URL=http://localhost:8080 npx vitest run test/live-concurrency.test.ts  # races + hot ticket type p95, 11/11 (--silent=false prints p95)
 RUN_LIVE=1 BASE_URL=http://localhost:8080 npx vitest run test/fuzz.test.ts             # SecLists payloads, 1/1
 ```
 
@@ -216,13 +216,13 @@ npx --no-install tsx test/perf/load.ts
 | Attendees list | 35.14 |
 | Ledger | 52.74 |
 | Create order, spread across ticket types | 51.33 |
-| Create order, one hot ticket type | 403.56 |
+| Create order, one hot ticket type | 411.00 |
 
-Every route is under the 500 ms target. The hot-type case queues on one ticket-type row lock, so its margin is thin.
+Every route is under the 500 ms target. The hot-type case queues on one ticket-type row lock, so its margin is thin: p95 is about 50 x the time one order holds that lock (~8 ms, mostly database round trips and commit). Typical runs land at 375-445 ms; on this laptop an occasional run stalls past 500 ms. `test/live-concurrency.test.ts` ("hot ticket type under 50 concurrent clients") asserts this budget, plus exact stock under load and fast reads during the hot write path.
 
 ## Known limitations
 
 - Webhook delivery is at least once across a crash. Receivers should deduplicate by event id. Delivery stops after 5 attempts.
-- Concurrent orders on one ticket type queue on its row lock (p95 403.56 ms at 50 workers).
+- Concurrent orders on one ticket type queue on its row lock: p95 375-445 ms at 50 clients, with occasional runs over 500 ms on a busy machine. The next step is a held/sold counter on the ticket type so the lock is held for fewer queries.
 - Payments are mocked. Only the documented test card numbers work.
 - The Compose file ships a default database password for local use. Set `POSTGRES_PASSWORD` in production.
