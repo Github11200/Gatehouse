@@ -10,6 +10,35 @@ let eventId: string;
 let eventPath: string;
 const png = Uint8Array.from(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aR9sAAAAASUVORK5CYII=", "base64"));
 const jpeg = Uint8Array.of(0xff, 0xd8, 0xff, 0xd9);
+const pngSignature = Buffer.from("89504e470d0a1a0a", "hex");
+const crc32Table = Array.from({ length: 256 }, (_, value) => {
+  let crc = value;
+  for (let bit = 0; bit < 8; bit++) crc = (crc & 1) ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
+  return crc >>> 0;
+});
+
+function pngChunk(type: string, data: Buffer) {
+  const typeBytes = Buffer.from(type, "ascii");
+  const chunk = Buffer.alloc(12 + data.length);
+  chunk.writeUInt32BE(data.length, 0);
+  typeBytes.copy(chunk, 4);
+  data.copy(chunk, 8);
+  let crc = 0xffffffff;
+  for (const byte of chunk.subarray(4, 8 + data.length)) crc = (crc >>> 8) ^ crc32Table[(crc ^ byte) & 0xff];
+  chunk.writeUInt32BE((crc ^ 0xffffffff) >>> 0, 8 + data.length);
+  return chunk;
+}
+
+function makePng(size: number) {
+  const ihdrData = Buffer.alloc(13);
+  ihdrData.writeUInt32BE(1, 0);
+  ihdrData.writeUInt32BE(1, 4);
+  ihdrData.set([8, 6, 0, 0, 0], 8);
+  const ihdr = pngChunk("IHDR", ihdrData);
+  const iend = pngChunk("IEND", Buffer.alloc(0));
+  const ancillary = pngChunk("vpAg", Buffer.alloc(size - pngSignature.length - ihdr.length - iend.length - 12));
+  return Buffer.concat([pngSignature, ihdr, ancillary, iend]);
+}
 
 beforeAll(async () => {
   t = await startTestApp();
@@ -58,13 +87,13 @@ it("rejects missing multipart files, malformed uploads and non-image bytes", asy
 });
 
 it("accepts exactly 5 MiB and rejects larger files with 413", async () => {
-  for (const delta of [0, 1]) {
-    const bytes = new Uint8Array(5_242_880 + delta);
-    bytes.set(png);
-    const result = await upload(`${eventPath}/cover`, bytes, owner.token);
-    if (!delta) expect(result.status).toBe(200);
-    else expect(result).toMatchObject({ status: 413, body: { error: { code: "payload_too_large" } } });
-  }
+  const exact = makePng(5_242_880);
+  expect(exact.length).toBe(5_242_880);
+  expect((await upload(`${eventPath}/cover`, exact, owner.token)).status).toBe(200);
+
+  const larger = makePng(5_242_881);
+  expect(larger.length).toBe(5_242_881);
+  expect(await upload(`${eventPath}/cover`, larger, owner.token)).toMatchObject({ status: 413, body: { error: { code: "payload_too_large" } } });
 });
 
 it("returns 401 or tenant-safe 404 before parsing uploads", async () => {

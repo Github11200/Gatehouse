@@ -11,6 +11,28 @@ export async function buildApp(ctx: Ctx, opts: { logger?: boolean; stream?: Writ
   const app = Fastify({
     bodyLimit: LIMITS.jsonBodyMaxBytes,
     trustProxy: false,
+    frameworkErrors: (_err, _req, reply) => {
+      reply.raw.writeHead(400, {
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+      }).end(JSON.stringify(errorBody("validation_error", "Invalid request")));
+    },
+    clientErrorHandler: (err, socket) => {
+      const status = err.code === "HPE_HEADER_OVERFLOW" ? 431 : 400;
+      const reason = status === 431 ? "Request Header Fields Too Large" : "Bad Request";
+      const body = JSON.stringify(errorBody("validation_error", "Invalid request"));
+      if (socket.writable) {
+        socket.end(
+          `HTTP/1.1 ${status} ${reason}\r\n` +
+            "Connection: close\r\n" +
+            "Content-Type: application/json; charset=utf-8\r\n" +
+            "X-Content-Type-Options: nosniff\r\n" +
+            "Cache-Control: no-store\r\n" +
+            `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
+        );
+      }
+    },
     logger: opts.logger
       ? {
           stream: opts.stream,

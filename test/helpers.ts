@@ -57,6 +57,11 @@ export async function startTestApp(env: Record<string, string> = {}): Promise<Te
       await stopWorkers();
       await app.close();
       await db.end();
+      // Drop the per-file database so repeated runs don't fill the test Postgres.
+      const cleanup = new pg.Client({ connectionString: ADMIN_URL });
+      await cleanup.connect();
+      await cleanup.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+      await cleanup.end();
     },
   };
 }

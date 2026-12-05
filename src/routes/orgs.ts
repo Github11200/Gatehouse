@@ -46,14 +46,15 @@ export function orgsRoutes(app: FastifyInstance, ctx: Ctx): void {
 
   app.get("/api/orgs", async (req) => {
     const user = await requireUser(ctx, req);
-    const page = parsePage(req.query, secret);
+    const scope = `me:${user.id}:orgs`;
+    const page = parsePage(req.query, secret, scope);
     const { rows } = await ctx.db.query<OrgRow & { role: Role; seq: number }>(
       `SELECT o.id, o.name, o.slug, o.created_at, o.seq, m.role
          FROM orgs o JOIN memberships m ON m.org_id = o.id
         WHERE m.user_id = $1 AND o.seq > $2 ORDER BY o.seq LIMIT $3`,
       [user.id, page.after, page.limit + 1],
     );
-    return toPage(rows, page, secret, (org) => ({ ...presentOrg(org), role: org.role }));
+    return toPage(rows, page, secret, (org) => ({ ...presentOrg(org), role: org.role }), scope);
   });
 
   app.get<{ Params: OrgParams }>("/api/orgs/:orgId", async (req) => {
@@ -75,7 +76,8 @@ export function orgsRoutes(app: FastifyInstance, ctx: Ctx): void {
     const { orgId } = req.params;
     if (orgId.includes("\0")) throw notFound("Organization");
     await requireMember(ctx.db, orgId, user.id);
-    const page = parsePage(req.query, secret);
+    const scope = `orgs:${orgId}:members`;
+    const page = parsePage(req.query, secret, scope);
     const { rows } = await ctx.db.query<UserRow & { role: Role; seq: number }>(
       `SELECT u.id, u.email, u.name, u.created_at, m.role, m.seq
          FROM memberships m JOIN users u ON u.id = m.user_id
@@ -84,7 +86,7 @@ export function orgsRoutes(app: FastifyInstance, ctx: Ctx): void {
         ORDER BY m.seq LIMIT $3`,
       [orgId, page.after, page.limit + 1, user.id],
     );
-    return toPage(rows, page, secret, (row) => ({ user: presentUser(row), role: row.role }));
+    return toPage(rows, page, secret, (row) => ({ user: presentUser(row), role: row.role }), scope);
   });
 
   app.post<{ Params: OrgParams }>("/api/orgs/:orgId/members", async (req, reply) => {

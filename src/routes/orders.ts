@@ -84,7 +84,7 @@ async function createOrder(ctx: Ctx, c: Client, eventId: string, lines: Line[], 
   const { rows: [order] } = await c.query<OrderRow>(
     `INSERT INTO orders (id, user_id, event_id, org_id, status, total_cents, expires_at, paid_at)
      VALUES ($1, $2, $3, $4, $5, $6,
-             CASE WHEN $7 THEN NULL ELSE now() + make_interval(secs => $8) END,
+             CASE WHEN $7 THEN NULL ELSE clock_timestamp() + make_interval(secs => $8) END,
              CASE WHEN $7 THEN now() END)
      RETURNING *`,
     [newId("ord"), user.id, eventId, event.org_id, free ? "paid" : "pending", total, free, ctx.config.orderHoldSeconds],
@@ -106,10 +106,33 @@ export function ordersRoutes(app: FastifyInstance, ctx: Ctx): void {
   app.post<{ Params: { eventId: string } }>("/api/events/:eventId/orders", async (req, reply) => {
     const user = await requireUser(ctx, req);
     const { eventId } = req.params;
+    const key = idempotencyKey(req.headers["idempotency-key"]);
+    let lines: Line[];
+    try {
+      lines = aggregate(parse(OrderBody, req.body).items);
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.code !== "validation_error") throw error;
+      const ev = noNul(eventId) ? await ctx.db.query("SELECT 1 FROM events WHERE id = $1 AND status = 'published'", [eventId]) : null;
+      if (!ev?.rowCount) throw notFound("Event");
+      throw error;
+    }
+    const hash = sha256(JSON.stringify({ event_id: eventId, items: lines }));
+    const idem = [user.id, "order", key];
+    const completed = await ctx.db.query<{ request_hash: string; status_code: number; response: unknown }>(
+      `SELECT request_hash, status_code, response FROM idempotency_keys
+       WHERE user_id = $1 AND scope = $2 AND key = $3 AND status_code IS NOT NULL AND response IS NOT NULL`,
+      idem,
+    );
+    const previous = completed.rows[0];
+    if (previous) {
+      if (previous.request_hash !== hash) {
+        throw new ApiError("idempotency_conflict", "Idempotency-Key was used with a different request");
+      }
+      return reply.status(previous.status_code).send(previous.response);
+    }
+
     const ev = noNul(eventId) ? await ctx.db.query("SELECT 1 FROM events WHERE id = $1 AND status = 'published'", [eventId]) : null;
     if (!ev?.rowCount) throw notFound("Event");
-    const key = idempotencyKey(req.headers["idempotency-key"]);
-    const lines = aggregate(parse(OrderBody, req.body).items);
     const types = await ctx.db.query<{ id: string; max_per_order: number }>(
       "SELECT id, max_per_order FROM ticket_types WHERE event_id = $1 AND id = ANY($2)",
       [eventId, lines.map((l) => l.ticket_type_id)],
@@ -119,12 +142,10 @@ export function ordersRoutes(app: FastifyInstance, ctx: Ctx): void {
     if (lines.some((l) => l.quantity > max.get(l.ticket_type_id)!)) {
       throw new ApiError("max_per_order_exceeded", "Quantity exceeds the ticket type's max_per_order");
     }
-    const hash = sha256(JSON.stringify({ event_id: eventId, items: lines }));
 
     // The key row is inserted first in the same transaction: a concurrent request with the same key
     // waits on the unique index, and a failed request rolls its key back.
     const result = await tx(ctx.db, async (c) => {
-      const idem = [user.id, "order", key];
       const ins = await c.query(
         "INSERT INTO idempotency_keys (user_id, scope, key, request_hash) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
         [...idem, hash],
@@ -199,19 +220,19 @@ export function ordersRoutes(app: FastifyInstance, ctx: Ctx): void {
     return { order: presentOrderView(order, items), tickets: presentTickets(await loadTickets(ctx.db, order.id), isBuyer) };
   });
 
-  async function orderPage(query: unknown, where: string, value: string) {
-    const page = parsePage(query, secret);
+  async function orderPage(query: unknown, where: string, value: string, scope: string) {
+    const page = parsePage(query, secret, scope);
     const r = await ctx.db.query<OrderRow & { seq: number }>(
       `SELECT * FROM orders WHERE ${where} = $1 AND seq > $2 ORDER BY seq LIMIT $3`,
       [value, page.after, page.limit + 1],
     );
     const items = await loadItems(ctx.db, r.rows.slice(0, page.limit).map((o) => o.id));
-    return toPage(r.rows, page, secret, (o) => presentOrderView(o, items.get(o.id) ?? []));
+    return toPage(r.rows, page, secret, (o) => presentOrderView(o, items.get(o.id) ?? []), scope);
   }
 
   app.get("/api/me/orders", async (req) => {
     const user = await requireUser(ctx, req);
-    return orderPage(req.query, "user_id", user.id);
+    return orderPage(req.query, "user_id", user.id, `me:${user.id}:orders`);
   });
 
   app.get<{ Params: { orgId: string } }>("/api/orgs/:orgId/orders", async (req) => {
@@ -219,16 +240,17 @@ export function ordersRoutes(app: FastifyInstance, ctx: Ctx): void {
     const { orgId } = req.params;
     if (!noNul(orgId)) throw notFound("Organization");
     await requireMember(ctx.db, orgId, user.id);
-    return orderPage(req.query, "org_id", orgId);
+    return orderPage(req.query, "org_id", orgId, `orgs:${orgId}:orders`);
   });
 
   app.get("/api/me/tickets", async (req) => {
     const user = await requireUser(ctx, req);
-    const page = parsePage(req.query, secret);
+    const scope = `me:${user.id}:tickets`;
+    const page = parsePage(req.query, secret, scope);
     const r = await ctx.db.query<TicketRow & { seq: number }>(
       "SELECT * FROM tickets WHERE lower(holder_email) = lower($1) AND seq > $2 ORDER BY seq LIMIT $3",
       [user.email, page.after, page.limit + 1],
     );
-    return toPage(r.rows, page, secret, (t) => presentTicket(t));
+    return toPage(r.rows, page, secret, (t) => presentTicket(t), scope);
   });
 }

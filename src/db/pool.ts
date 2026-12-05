@@ -8,7 +8,11 @@ export type Db = pg.Pool;
 export type Client = pg.PoolClient | pg.Pool;
 
 export function createPool(databaseUrl: string): Db {
-  return new pg.Pool({ connectionString: databaseUrl, max: 20 });
+  const pool = new pg.Pool({ connectionString: databaseUrl, max: 20 });
+  pool.on("error", (error: Error & { code?: string }) => {
+    console.error("PostgreSQL pool error", error.name, error.code);
+  });
+  return pool;
 }
 
 const SCHEMA_URL = new URL("../../../src/db/schema.sql", import.meta.url);

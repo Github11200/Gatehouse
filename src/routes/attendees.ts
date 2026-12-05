@@ -5,7 +5,7 @@ import { requireMember, requireUser } from "../auth.js";
 import { LIMITS } from "../config.js";
 import type { Ctx } from "../context.js";
 import { tx } from "../db/pool.js";
-import { parseCsv, toCsv } from "../domain/csv.js";
+import { parseCsvRecords, toCsv } from "../domain/csv.js";
 import { lockTicketTypes, remainingByType } from "../domain/inventory.js";
 import { ApiError, invalid, notFound } from "../errors.js";
 import { newId, newTicketCode } from "../ids.js";
@@ -59,7 +59,8 @@ export function attendeesRoutes(app: FastifyInstance, ctx: Ctx): void {
 
   app.get<{ Params: EventParams }>(attendees, async (req) => {
     const eventId = await requireEvent(ctx, req);
-    const page = parsePage(req.query, secret);
+    const scope = `orgs:${req.params.orgId}:events:${eventId}:attendees`;
+    const page = parsePage(req.query, secret, scope);
     const { q = "" } = parseQuery(Search, req.query);
     const result = await ctx.db.query<TicketRow & { seq: number }>(
       `SELECT * FROM tickets WHERE event_id = $1 AND seq > $2
@@ -67,7 +68,7 @@ export function attendeesRoutes(app: FastifyInstance, ctx: Ctx): void {
        ORDER BY seq LIMIT $3`,
       [eventId, page.after, page.limit + 1, q],
     );
-    return toPage(result.rows, page, secret, (ticket) => presentTicket(ticket, false));
+    return toPage(result.rows, page, secret, (ticket) => presentTicket(ticket, false), scope);
   });
 
   app.post<{ Params: EventParams }>(`${attendees}/import`, async (req) => {
@@ -79,9 +80,10 @@ export function attendeesRoutes(app: FastifyInstance, ctx: Ctx): void {
     } catch {
       throw invalid("CSV must be UTF-8");
     }
-    const [header, ...data] = parseCsv(text);
+    const [headerRecord, ...data] = parseCsvRecords(text);
     if (data.length > LIMITS.csvMaxRows) throw new ApiError("payload_too_large");
-    if (header?.length !== 3 || header[0] !== "email" || header[1] !== "name" || header[2] !== "ticket_type") {
+    const header = headerRecord?.cells;
+    if (headerRecord?.error || header?.length !== 3 || header[0] !== "email" || header[1] !== "name" || header[2] !== "ticket_type") {
       throw invalid("Expected CSV header: email,name,ticket_type");
     }
 
@@ -100,7 +102,12 @@ export function attendeesRoutes(app: FastifyInstance, ctx: Ctx): void {
       const needed = new Map<string, number>();
       const tickets: { email: string; name: string; typeId: string }[] = [];
       const errors: { row: number; reason: string }[] = [];
-      for (const [i, cells] of data.entries()) {
+      for (const [i, record] of data.entries()) {
+        if (record.error !== undefined) {
+          errors.push({ row: i + 1, reason: record.error });
+          continue;
+        }
+        const { cells } = record;
         const [address, name, type] = cells;
         const parsedEmail = emailField.safeParse(address);
         const typeId = typeIds.get(type);

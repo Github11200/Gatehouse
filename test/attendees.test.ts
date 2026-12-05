@@ -76,9 +76,12 @@ it("shares inventory with a simultaneous purchase", async () => {
 });
 
 it("rejects bad CSV and enforces upload byte and data-row limits", async () => {
-  for (const csv of ["name,email,ticket_type\r\n", header + 'x@example.com,"Unclosed quote,GA', Uint8Array.of(255)]) {
+  for (const csv of ["name,email,ticket_type\r\n", Uint8Array.of(255)]) {
     expect(await upload(csv)).toMatchObject({ status: 400, body: { error: { code: "validation_error" } } });
   }
+  expect(await upload(header + 'x@example.com,"Unclosed quote,GA')).toMatchObject({
+    status: 200, body: { imported: 0, errors: [{ row: 1, reason: expect.any(String) }] },
+  });
   const atLimit = header + "x".repeat(1_048_576 - header.length);
   expect(await upload(atLimit)).toMatchObject({ status: 200, body: { imported: 0, errors: [{ row: 1 }] } });
   for (const csv of [atLimit + "x", header + "x\r\n".repeat(1001)]) {

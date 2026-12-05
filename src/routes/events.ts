@@ -5,6 +5,7 @@ import { LIMITS } from "../config.js";
 import type { Ctx } from "../context.js";
 import { tx, type Client } from "../db/pool.js";
 import { lockTicketTypes, remainingByType, REMAINING_SQL } from "../domain/inventory.js";
+import { promoteWaitlist } from "../domain/waitlist.js";
 import { isValidZone, localToUtc } from "../domain/tz.js";
 import { ApiError, invalid, notFound } from "../errors.js";
 import { newId } from "../ids.js";
@@ -101,12 +102,13 @@ export function eventsRoutes(app: FastifyInstance, ctx: Ctx): void {
     const user = await requireUser(ctx, req);
     const { orgId } = req.params;
     await memberOf(ctx.db, orgId, user.id);
-    const page = parsePage(req.query, secret);
+    const scope = `orgs:${orgId}:events`;
+    const page = parsePage(req.query, secret, scope);
     const r = await ctx.db.query<EventRow & { seq: number }>(
       "SELECT * FROM events WHERE org_id = $1 AND seq > $2 ORDER BY seq LIMIT $3",
       [orgId, page.after, page.limit + 1],
     );
-    return toPage(r.rows, page, secret, presentEvent);
+    return toPage(r.rows, page, secret, presentEvent, scope);
   });
 
   app.get<{ Params: EventParams }>(orgEvent, async (req) => {
@@ -193,22 +195,24 @@ export function eventsRoutes(app: FastifyInstance, ctx: Ctx): void {
            sales_start = $6, sales_end = $7 WHERE id = $1`,
           [ttId, body.name ?? type.name, body.price_cents ?? type.price_cents, quantity, body.max_per_order ?? type.max_per_order, start, end],
         );
+        if (quantity > type.quantity) await promoteWaitlist(ctx, c, [ttId]);
       }
       return { ticket_type: presentTicketType((await ticketTypes(c, event.id, ttId))[0]!) };
     });
   });
 
   app.get<{ Querystring: { org?: string } }>(publicEvents, async (req) => {
-    const page = parsePage(req.query, secret);
     const slug = req.query.org;
+    const scope = `public-events:${typeof slug === "string" ? slug : ""}`;
+    const page = parsePage(req.query, secret, scope);
     if (slug !== undefined && typeof slug !== "string") throw invalid("org must be a slug");
-    if (slug !== undefined && !LIMITS.slugPattern.test(slug)) return toPage([], page, secret, presentEvent);
+    if (slug !== undefined && !LIMITS.slugPattern.test(slug)) return toPage([], page, secret, presentEvent, scope);
     const r = await ctx.db.query<EventRow & { seq: number }>(
       `SELECT * FROM events WHERE status = 'published' AND seq > $1
        ${slug === undefined ? "" : "AND org_id = (SELECT id FROM orgs WHERE slug = $3)"} ORDER BY seq LIMIT $2`,
       slug === undefined ? [page.after, page.limit + 1] : [page.after, page.limit + 1, slug],
     );
-    return toPage(r.rows, page, secret, presentEvent);
+    return toPage(r.rows, page, secret, presentEvent, scope);
   });
 
   app.get<{ Params: { eventId: string } }>(`${publicEvents}/:eventId`, async (req) => {

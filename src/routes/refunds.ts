@@ -84,7 +84,8 @@ export function refundsRoutes(app: FastifyInstance, ctx: Ctx): void {
     if (!noNul(orgId)) throw notFound("Organization");
     await requireOwner(ctx.db, orgId, user.id);
     const secret = ctx.config.cursorSecret;
-    const page = parsePage(req.query, secret);
+    const scope = `orgs:${orgId}:ledger`;
+    const page = parsePage(req.query, secret, scope);
     const { rows } = await ctx.db.query<LedgerSummary & ((LedgerEntryRow & { seq: number }) | { id: null })>(
       `SELECT summary.*, entries.*
          FROM (SELECT COALESCE(sum(amount_cents) FILTER (WHERE type = 'payment'), 0)::bigint AS gross_cents,
@@ -97,7 +98,7 @@ export function refundsRoutes(app: FastifyInstance, ctx: Ctx): void {
     );
     const { gross_cents, refunded_cents } = rows[0]!;
     return {
-      ...toPage(rows.filter((row) => row.id !== null), page, secret, presentLedgerEntry),
+      ...toPage(rows.filter((row) => row.id !== null), page, secret, presentLedgerEntry, scope),
       summary: { gross_cents, refunded_cents, net_cents: gross_cents - refunded_cents },
     };
   });

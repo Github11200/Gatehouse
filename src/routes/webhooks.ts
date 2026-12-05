@@ -62,13 +62,14 @@ export function webhooksRoutes(app: FastifyInstance, ctx: Ctx): void {
     const user = await requireUser(ctx, req);
     const { orgId } = req.params;
     await requireOwner(ctx.db, orgId, user.id);
-    const page = parsePage(req.query, cursorSecret);
+    const scope = `orgs:${orgId}:webhooks`;
+    const page = parsePage(req.query, cursorSecret, scope);
     const result = await ctx.db.query<WebhookRow>(
       `SELECT id, url, events, created_at, seq FROM webhooks
        WHERE org_id = $1 AND deleted_at IS NULL AND seq > $2 ORDER BY seq LIMIT $3`,
       [orgId, page.after, page.limit + 1],
     );
-    return toPage(result.rows, page, cursorSecret, presentWebhook);
+    return toPage(result.rows, page, cursorSecret, presentWebhook, scope);
   });
 
   app.delete<{ Params: WebhookParams }>(`${base}/:webhookId`, async (req, reply) => {
@@ -90,12 +91,14 @@ export function webhooksRoutes(app: FastifyInstance, ctx: Ctx): void {
   app.get<{ Params: WebhookParams }>(`${base}/:webhookId/deliveries`, async (req) => {
     const user = await requireUser(ctx, req);
     await requireWebhookOwner(ctx.db, req.params, user.id);
-    const page = parsePage(req.query, cursorSecret);
+    const { orgId, webhookId } = req.params;
+    const scope = `orgs:${orgId}:webhooks:${webhookId}:deliveries`;
+    const page = parsePage(req.query, cursorSecret, scope);
     const result = await ctx.db.query<DeliveryRow>(
       `SELECT id, event_id, attempt, status_code, created_at, seq FROM webhook_deliveries
        WHERE webhook_id = $1 AND seq > $2 ORDER BY seq LIMIT $3`,
-      [req.params.webhookId, page.after, page.limit + 1],
+      [webhookId, page.after, page.limit + 1],
     );
-    return toPage(result.rows, page, cursorSecret, presentDelivery);
+    return toPage(result.rows, page, cursorSecret, presentDelivery, scope);
   });
 }
