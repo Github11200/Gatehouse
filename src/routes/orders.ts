@@ -10,7 +10,7 @@ import {
   loadTickets, visibleOrder,
 } from "../domain/orders.js";
 import { promoteWaitlist, waitlistCount } from "../domain/waitlist.js";
-import { canCoverTeam, loadTeamAccess } from "../domain/teams.js";
+import { canCoverTeam, loadTeamAccess, withTeamRead } from "../domain/teams.js";
 import { ApiError, forbidden, invalid, notFound } from "../errors.js";
 import { newId, sha256 } from "../ids.js";
 import { parsePage, toPage } from "../pagination.js";
@@ -104,11 +104,11 @@ async function createOrder(ctx: Ctx, c: Client, eventId: string, lines: Line[], 
 export function ordersRoutes(app: FastifyInstance, ctx: Ctx): void {
   const secret = ctx.config.cursorSecret;
 
-  async function scopedOrder(orderId: string, userId: string) {
-    const found = await visibleOrder(ctx.db, orderId, userId);
+  async function scopedOrder(c: Client, orderId: string, userId: string) {
+    const found = await visibleOrder(c, orderId, userId);
     if (!found.isBuyer) {
-      const event = await ctx.db.query<{ team_id: string | null }>("SELECT team_id FROM events WHERE id = $1", [found.order.event_id]);
-      if (!event.rows[0] || !canCoverTeam(await loadTeamAccess(ctx.db, found.order.org_id, userId), event.rows[0].team_id)) throw notFound("Order");
+      const event = await c.query<{ team_id: string | null }>("SELECT team_id FROM events WHERE id = $1 AND org_id = $2", [found.order.event_id, found.order.org_id]);
+      if (!event.rows[0] || !canCoverTeam(await loadTeamAccess(c, found.order.org_id, userId), event.rows[0].team_id)) throw notFound("Order");
     }
     return found;
   }
@@ -182,7 +182,7 @@ export function ordersRoutes(app: FastifyInstance, ctx: Ctx): void {
   app.post<{ Params: OrderParams }>("/api/orders/:orderId/pay", async (req) => {
     const user = await requireUser(ctx, req);
     const { orderId } = req.params;
-    if (!(await scopedOrder(orderId, user.id)).isBuyer) throw forbidden();
+    if (!(await withTeamRead(ctx.db, (c) => scopedOrder(c, orderId, user.id))).isBuyer) throw forbidden();
     const card = cardResult(req.body);
     return tx(ctx.db, async (c) => {
       const locked = await lockOrder(c, orderId);
@@ -208,7 +208,7 @@ export function ordersRoutes(app: FastifyInstance, ctx: Ctx): void {
   app.post<{ Params: OrderParams }>("/api/orders/:orderId/cancel", async (req) => {
     const user = await requireUser(ctx, req);
     const { orderId } = req.params;
-    if (!(await scopedOrder(orderId, user.id)).isBuyer) throw forbidden();
+    if (!(await withTeamRead(ctx.db, (c) => scopedOrder(c, orderId, user.id))).isBuyer) throw forbidden();
     requireEmptyBody(req.body);
     return tx(ctx.db, async (c) => {
       const locked = await lockOrder(c, orderId);
@@ -226,35 +226,39 @@ export function ordersRoutes(app: FastifyInstance, ctx: Ctx): void {
 
   app.get<{ Params: OrderParams }>("/api/orders/:orderId", async (req) => {
     const user = await requireUser(ctx, req);
-    const { order, items, isBuyer } = await scopedOrder(req.params.orderId, user.id);
-    return { order: presentOrderView(order, items), tickets: presentTickets(await loadTickets(ctx.db, order.id), isBuyer) };
+    return withTeamRead(ctx.db, async (c) => {
+      const { order, items, isBuyer } = await scopedOrder(c, req.params.orderId, user.id);
+      return { order: presentOrderView(order, items), tickets: presentTickets(await loadTickets(c, order.id), isBuyer) };
+    });
   });
 
-  async function orderPage(query: unknown, where: string, value: string, scope: string, coveredTeamIds: string[] | null = null) {
+  async function orderPage(c: Client, query: unknown, where: string, value: string, scope: string, coveredTeamIds: string[] | null = null) {
     const page = parsePage(query, secret, scope);
-    const r = await ctx.db.query<OrderRow & { seq: number }>(
-      `SELECT orders.* FROM orders JOIN events ON events.id = orders.event_id
+    const r = await c.query<OrderRow & { seq: number }>(
+      `SELECT orders.* FROM orders JOIN events ON events.id = orders.event_id${where === "org_id" ? " AND events.org_id = orders.org_id" : ""}
        WHERE orders.${where} = $1 AND orders.seq > $2
        AND ($4::text[] IS NULL OR events.team_id IS NULL OR events.team_id = ANY($4::text[]))
        ORDER BY orders.seq LIMIT $3`,
       [value, page.after, page.limit + 1, coveredTeamIds],
     );
-    const items = await loadItems(ctx.db, r.rows.slice(0, page.limit).map((o) => o.id));
+    const items = await loadItems(c, r.rows.slice(0, page.limit).map((o) => o.id));
     return toPage(r.rows, page, secret, (o) => presentOrderView(o, items.get(o.id) ?? []), scope);
   }
 
   app.get("/api/me/orders", async (req) => {
     const user = await requireUser(ctx, req);
-    return orderPage(req.query, "user_id", user.id, `me:${user.id}:orders`);
+    return orderPage(ctx.db, req.query, "user_id", user.id, `me:${user.id}:orders`);
   });
 
   app.get<{ Params: { orgId: string } }>("/api/orgs/:orgId/orders", async (req) => {
     const user = await requireUser(ctx, req);
     const { orgId } = req.params;
     if (!noNul(orgId)) throw notFound("Organization");
-    await requireMember(ctx.db, orgId, user.id);
-    const access = await loadTeamAccess(ctx.db, orgId, user.id);
-    return orderPage(req.query, "org_id", orgId, `orgs:${orgId}:orders`, access.coveredTeamIds);
+    return withTeamRead(ctx.db, async (c) => {
+      await requireMember(c, orgId, user.id);
+      const access = await loadTeamAccess(c, orgId, user.id);
+      return orderPage(c, req.query, "org_id", orgId, `orgs:${orgId}:orders`, access.coveredTeamIds);
+    });
   });
 
   app.get("/api/me/tickets", async (req) => {

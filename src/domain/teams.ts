@@ -1,5 +1,6 @@
 import type { Role } from "../config.js";
-import type { Client } from "../db/pool.js";
+import type pg from "pg";
+import { tx, type Client, type Db } from "../db/pool.js";
 import { notFound } from "../errors.js";
 
 export interface TeamAccess {
@@ -11,6 +12,18 @@ export interface TeamAccess {
 // Call within a transaction, then recheck authorization after acquiring the lock.
 export async function lockTeamOrg(c: Client, orgId: string): Promise<void> {
   await c.query("SELECT id FROM orgs WHERE id = $1 FOR NO KEY UPDATE", [orgId]);
+}
+
+// Call only within a transaction, before checking access and locking event rows.
+export async function lockTeamAccess(c: Client, orgId: string): Promise<void> {
+  await c.query("SELECT id FROM orgs WHERE id = $1 FOR SHARE", [orgId]);
+}
+
+export async function withTeamRead<T>(db: Db, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+  return tx(db, async (c) => {
+    await c.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    return fn(c);
+  });
 }
 
 export async function loadTeamAccess(c: Client, orgId: string, userId: string): Promise<TeamAccess> {

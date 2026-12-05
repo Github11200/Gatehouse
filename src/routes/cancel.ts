@@ -6,7 +6,7 @@ import { tx } from "../db/pool.js";
 import { lockTicketTypes } from "../domain/inventory.js";
 import { assertTransition, loadItems, noNul } from "../domain/orders.js";
 import { refundTickets } from "../domain/refunds.js";
-import { canCoverTeam, loadTeamAccess } from "../domain/teams.js";
+import { canCoverTeam, loadTeamAccess, lockTeamAccess } from "../domain/teams.js";
 import { ApiError, forbidden, notFound } from "../errors.js";
 import { presentEvent, type EventRow, type OrderRow, type TicketRow } from "../present.js";
 import { parse } from "../validate.js";
@@ -21,11 +21,12 @@ export function cancelRoutes(app: FastifyInstance, ctx: Ctx): void {
     const { orgId, eventId } = req.params;
     if (!noNul(orgId) || !noNul(eventId)) throw notFound("Event");
     return tx(ctx.db, async (c) => {
+      await lockTeamAccess(c, orgId);
       const role = await requireMember(c, orgId, user.id);
+      const access = await loadTeamAccess(c, orgId, user.id);
       const { rows: [event] } = await c.query<EventRow>(
         "SELECT * FROM events WHERE id = $1 AND org_id = $2 FOR NO KEY UPDATE", [eventId, orgId],
       );
-      const access = await loadTeamAccess(c, orgId, user.id);
       if (!event || !canCoverTeam(access, event.team_id)) throw notFound("Event");
       if (role !== "owner") throw forbidden();
       parse(EmptyBody, req.body);

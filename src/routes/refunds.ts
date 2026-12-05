@@ -6,7 +6,7 @@ import type { Ctx } from "../context.js";
 import { tx } from "../db/pool.js";
 import { assertTransition, lockOrder, noNul } from "../domain/orders.js";
 import { refundTickets } from "../domain/refunds.js";
-import { canCoverTeam, loadTeamAccess, lockTeamOrg } from "../domain/teams.js";
+import { canCoverTeam, loadTeamAccess, lockTeamOrg, withTeamRead } from "../domain/teams.js";
 import { promoteWaitlist } from "../domain/waitlist.js";
 import { ApiError, forbidden, invalid, notFound } from "../errors.js";
 import { sha256 } from "../ids.js";
@@ -84,29 +84,31 @@ export function refundsRoutes(app: FastifyInstance, ctx: Ctx): void {
     const user = await requireUser(ctx, req);
     const { orgId } = req.params;
     if (!noNul(orgId)) throw notFound("Organization");
-    const access = await loadTeamAccess(ctx.db, orgId, user.id);
-    if (access.role !== "owner" && access.leadTeamIds.length === 0) throw forbidden();
-    const secret = ctx.config.cursorSecret;
-    const scope = `orgs:${orgId}:ledger`;
-    const page = parsePage(req.query, secret, scope);
-    const { rows } = await ctx.db.query<LedgerSummary & ((LedgerEntryRow & { seq: number }) | { id: null })>(
-      `WITH scoped AS (
-         SELECT l.* FROM ledger_entries l WHERE l.org_id = $1
-          AND ($4::text[] IS NULL OR EXISTS (SELECT 1 FROM orders o JOIN events e ON e.id = o.event_id WHERE o.id = l.order_id AND e.team_id = ANY($4::text[])))
-       )
-       SELECT summary.*, entries.*
-         FROM (SELECT COALESCE(sum(amount_cents) FILTER (WHERE type = 'payment'), 0)::bigint AS gross_cents,
-                      COALESCE(sum(amount_cents) FILTER (WHERE type = 'refund'), 0)::bigint AS refunded_cents
-                 FROM scoped) summary
-          LEFT JOIN (SELECT id, seq, order_id, type, amount_cents, created_at
-                       FROM scoped WHERE seq > $2 ORDER BY seq LIMIT $3) entries ON true
-         ORDER BY entries.seq`,
-      [orgId, page.after, page.limit + 1, access.role === "owner" ? null : access.leadTeamIds],
-    );
-    const { gross_cents, refunded_cents } = rows[0]!;
-    return {
-      ...toPage(rows.filter((row) => row.id !== null), page, secret, presentLedgerEntry, scope),
-      summary: { gross_cents, refunded_cents, net_cents: gross_cents - refunded_cents },
-    };
+    return withTeamRead(ctx.db, async (c) => {
+      const access = await loadTeamAccess(c, orgId, user.id);
+      if (access.role !== "owner" && access.leadTeamIds.length === 0) throw forbidden();
+      const secret = ctx.config.cursorSecret;
+      const scope = `orgs:${orgId}:ledger`;
+      const page = parsePage(req.query, secret, scope);
+      const { rows } = await c.query<LedgerSummary & ((LedgerEntryRow & { seq: number }) | { id: null })>(
+        `WITH scoped AS (
+           SELECT l.* FROM ledger_entries l WHERE l.org_id = $1
+            AND ($4::text[] IS NULL OR EXISTS (SELECT 1 FROM orders o JOIN events e ON e.id = o.event_id WHERE o.id = l.order_id AND e.team_id = ANY($4::text[])))
+         )
+         SELECT summary.*, entries.*
+           FROM (SELECT COALESCE(sum(amount_cents) FILTER (WHERE type = 'payment'), 0)::bigint AS gross_cents,
+                        COALESCE(sum(amount_cents) FILTER (WHERE type = 'refund'), 0)::bigint AS refunded_cents
+                   FROM scoped) summary
+            LEFT JOIN (SELECT id, seq, order_id, type, amount_cents, created_at
+                         FROM scoped WHERE seq > $2 ORDER BY seq LIMIT $3) entries ON true
+           ORDER BY entries.seq`,
+        [orgId, page.after, page.limit + 1, access.role === "owner" ? null : access.leadTeamIds],
+      );
+      const { gross_cents, refunded_cents } = rows[0]!;
+      return {
+        ...toPage(rows.filter((row) => row.id !== null), page, secret, presentLedgerEntry, scope),
+        summary: { gross_cents, refunded_cents, net_cents: gross_cents - refunded_cents },
+      };
+    });
   });
 }

@@ -5,7 +5,7 @@ import { WEBHOOK_EVENT_TYPES } from "../config.js";
 import type { Ctx } from "../context.js";
 import { tx, type Client } from "../db/pool.js";
 import { parseWebhookUrl, resolveSafe } from "../domain/ssrf.js";
-import { loadTeamAccess, lockTeamOrg } from "../domain/teams.js";
+import { loadTeamAccess, lockTeamOrg, withTeamRead } from "../domain/teams.js";
 import { forbidden, notFound } from "../errors.js";
 import { newId, newSecret } from "../ids.js";
 import { parsePage, toPage } from "../pagination.js";
@@ -67,16 +67,18 @@ export function webhooksRoutes(app: FastifyInstance, ctx: Ctx): void {
   app.get<{ Params: OrgParams }>(base, async (req) => {
     const user = await requireUser(ctx, req);
     const { orgId } = req.params;
-    const access = await loadTeamAccess(ctx.db, orgId, user.id);
-    if (access.role !== "owner" && access.leadTeamIds.length === 0) throw forbidden();
-    const scope = `orgs:${orgId}:webhooks`;
-    const page = parsePage(req.query, cursorSecret, scope);
-    const result = await ctx.db.query<WebhookRow>(
-      `SELECT id, url, events, created_at, seq FROM webhooks
-       WHERE org_id = $1 AND deleted_at IS NULL AND seq > $2 AND ($4::text IS NULL OR lead_user_id = $4) ORDER BY seq LIMIT $3`,
-      [orgId, page.after, page.limit + 1, access.role === "owner" ? null : user.id],
-    );
-    return toPage(result.rows, page, cursorSecret, presentWebhook, scope);
+    return withTeamRead(ctx.db, async (c) => {
+      const access = await loadTeamAccess(c, orgId, user.id);
+      if (access.role !== "owner" && access.leadTeamIds.length === 0) throw forbidden();
+      const scope = `orgs:${orgId}:webhooks`;
+      const page = parsePage(req.query, cursorSecret, scope);
+      const result = await c.query<WebhookRow>(
+        `SELECT id, url, events, created_at, seq FROM webhooks
+         WHERE org_id = $1 AND deleted_at IS NULL AND seq > $2 AND ($4::text IS NULL OR lead_user_id = $4) ORDER BY seq LIMIT $3`,
+        [orgId, page.after, page.limit + 1, access.role === "owner" ? null : user.id],
+      );
+      return toPage(result.rows, page, cursorSecret, presentWebhook, scope);
+    });
   });
 
   app.delete<{ Params: WebhookParams }>(`${base}/:webhookId`, async (req, reply) => {
@@ -98,15 +100,17 @@ export function webhooksRoutes(app: FastifyInstance, ctx: Ctx): void {
 
   app.get<{ Params: WebhookParams }>(`${base}/:webhookId/deliveries`, async (req) => {
     const user = await requireUser(ctx, req);
-    await requireWebhookOwner(ctx.db, req.params, user.id);
-    const { orgId, webhookId } = req.params;
-    const scope = `orgs:${orgId}:webhooks:${webhookId}:deliveries`;
-    const page = parsePage(req.query, cursorSecret, scope);
-    const result = await ctx.db.query<DeliveryRow>(
-      `SELECT id, event_id, attempt, status_code, created_at, seq FROM webhook_deliveries
-       WHERE webhook_id = $1 AND seq > $2 ORDER BY seq LIMIT $3`,
-      [webhookId, page.after, page.limit + 1],
-    );
-    return toPage(result.rows, page, cursorSecret, presentDelivery, scope);
+    return withTeamRead(ctx.db, async (c) => {
+      await requireWebhookOwner(c, req.params, user.id);
+      const { orgId, webhookId } = req.params;
+      const scope = `orgs:${orgId}:webhooks:${webhookId}:deliveries`;
+      const page = parsePage(req.query, cursorSecret, scope);
+      const result = await c.query<DeliveryRow>(
+        `SELECT id, event_id, attempt, status_code, created_at, seq FROM webhook_deliveries
+         WHERE webhook_id = $1 AND seq > $2 ORDER BY seq LIMIT $3`,
+        [webhookId, page.after, page.limit + 1],
+      );
+      return toPage(result.rows, page, cursorSecret, presentDelivery, scope);
+    });
   });
 }

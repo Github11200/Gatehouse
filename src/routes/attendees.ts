@@ -1,13 +1,13 @@
 import { Readable } from "node:stream";
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { requireMember, requireUser } from "../auth.js";
 import { LIMITS } from "../config.js";
 import type { Ctx } from "../context.js";
-import { tx } from "../db/pool.js";
+import { tx, type Client } from "../db/pool.js";
 import { parseCsvRecords, toCsv } from "../domain/csv.js";
 import { lockTicketTypes, remainingByType } from "../domain/inventory.js";
-import { canCoverTeam, loadTeamAccess } from "../domain/teams.js";
+import { canCoverTeam, loadTeamAccess, lockTeamAccess, withTeamRead } from "../domain/teams.js";
 import { ApiError, invalid, notFound } from "../errors.js";
 import { newId, newTicketCode } from "../ids.js";
 import { parsePage, toPage } from "../pagination.js";
@@ -27,28 +27,34 @@ type ExportRow = Pick<TicketRow, "id" | "holder_email" | "holder_name" | "status
   seq: number; ticket_type: string;
 };
 
-async function requireEvent(ctx: Ctx, req: FastifyRequest<{ Params: EventParams }>): Promise<string> {
-  const user = await requireUser(ctx, req);
-  const { orgId, eventId } = req.params;
+async function requireEvent(c: Client, { orgId, eventId }: EventParams, userId: string): Promise<string> {
   if (orgId.includes("\0") || eventId.includes("\0")) throw notFound("Event");
-  await requireMember(ctx.db, orgId, user.id);
-  const result = await ctx.db.query<{ team_id: string | null }>("SELECT team_id FROM events WHERE id = $1 AND org_id = $2", [eventId, orgId]);
-  if (!result.rows[0] || !canCoverTeam(await loadTeamAccess(ctx.db, orgId, user.id), result.rows[0].team_id)) throw notFound("Event");
+  await requireMember(c, orgId, userId);
+  const result = await c.query<{ team_id: string | null }>("SELECT team_id FROM events WHERE id = $1 AND org_id = $2", [eventId, orgId]);
+  if (!result.rows[0] || !canCoverTeam(await loadTeamAccess(c, orgId, userId), result.rows[0].team_id)) throw notFound("Event");
   return eventId;
 }
 
-async function* exportCsv(ctx: Ctx, eventId: string): AsyncGenerator<string> {
-  const end = await ctx.db.query<{ seq: number | null }>("SELECT max(seq) AS seq FROM tickets WHERE event_id = $1", [eventId]);
-  const last = end.rows[0]?.seq ?? 0;
+async function* exportCsv(ctx: Ctx, params: EventParams, userId: string, last: number): AsyncGenerator<string> {
   yield toCsv([["ticket_id", "email", "name", "ticket_type", "status", "checked_in_at"]]) + "\r\n";
   let after = 0;
   while (after < last) {
-    const { rows } = await ctx.db.query<ExportRow>(
-      `SELECT t.seq, t.id, t.holder_email, t.holder_name, tt.name AS ticket_type, t.status, t.checked_in_at
-       FROM tickets t JOIN ticket_types tt ON tt.id = t.ticket_type_id
-       WHERE t.event_id = $1 AND t.seq > $2 AND t.seq <= $3 ORDER BY t.seq LIMIT $4`,
-      [eventId, after, last, exportBatchSize],
-    );
+    let rows: ExportRow[];
+    try {
+      rows = await withTeamRead(ctx.db, async (c) => {
+        await requireEvent(c, params, userId);
+        const result = await c.query<ExportRow>(
+          `SELECT t.seq, t.id, t.holder_email, t.holder_name, tt.name AS ticket_type, t.status, t.checked_in_at
+           FROM tickets t JOIN ticket_types tt ON tt.id = t.ticket_type_id
+           WHERE t.event_id = $1 AND t.seq > $2 AND t.seq <= $3 ORDER BY t.seq LIMIT $4`,
+          [params.eventId, after, last, exportBatchSize],
+        );
+        return result.rows;
+      });
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "not_found") return;
+      throw error;
+    }
     if (!rows.length) break;
     yield toCsv(rows.map((t) => [t.id, t.holder_email, t.holder_name, t.ticket_type, t.status, iso(t.checked_in_at)])) + "\r\n";
     after = rows[rows.length - 1]!.seq;
@@ -59,21 +65,25 @@ export function attendeesRoutes(app: FastifyInstance, ctx: Ctx): void {
   const secret = ctx.config.cursorSecret;
 
   app.get<{ Params: EventParams }>(attendees, async (req) => {
-    const eventId = await requireEvent(ctx, req);
-    const scope = `orgs:${req.params.orgId}:events:${eventId}:attendees`;
-    const page = parsePage(req.query, secret, scope);
-    const { q = "" } = parseQuery(Search, req.query);
-    const result = await ctx.db.query<TicketRow & { seq: number }>(
-      `SELECT * FROM tickets WHERE event_id = $1 AND seq > $2
-       AND ($4 = '' OR strpos(lower(holder_name), lower($4)) > 0 OR strpos(lower(holder_email), lower($4)) > 0)
-       ORDER BY seq LIMIT $3`,
-      [eventId, page.after, page.limit + 1, q],
-    );
-    return toPage(result.rows, page, secret, (ticket) => presentTicket(ticket, false), scope);
+    const user = await requireUser(ctx, req);
+    return withTeamRead(ctx.db, async (c) => {
+      const eventId = await requireEvent(c, req.params, user.id);
+      const scope = `orgs:${req.params.orgId}:events:${eventId}:attendees`;
+      const page = parsePage(req.query, secret, scope);
+      const { q = "" } = parseQuery(Search, req.query);
+      const result = await c.query<TicketRow & { seq: number }>(
+        `SELECT * FROM tickets WHERE event_id = $1 AND seq > $2
+         AND ($4 = '' OR strpos(lower(holder_name), lower($4)) > 0 OR strpos(lower(holder_email), lower($4)) > 0)
+         ORDER BY seq LIMIT $3`,
+        [eventId, page.after, page.limit + 1, q],
+      );
+      return toPage(result.rows, page, secret, (ticket) => presentTicket(ticket, false), scope);
+    });
   });
 
   app.post<{ Params: EventParams }>(`${attendees}/import`, async (req) => {
-    const eventId = await requireEvent(ctx, req);
+    const user = await requireUser(ctx, req);
+    const eventId = await withTeamRead(ctx.db, (c) => requireEvent(c, req.params, user.id));
     const bytes = await readUpload(req, LIMITS.csvMaxBytes);
     let text: string;
     try {
@@ -89,6 +99,8 @@ export function attendeesRoutes(app: FastifyInstance, ctx: Ctx): void {
     }
 
     return tx(ctx.db, async (c) => {
+      await lockTeamAccess(c, req.params.orgId);
+      await requireEvent(c, req.params, user.id);
       const event = await c.query<{ status: string }>(
         "SELECT status FROM events WHERE id = $1 AND org_id = $2 FOR NO KEY UPDATE",
         [eventId, req.params.orgId],
@@ -144,7 +156,12 @@ export function attendeesRoutes(app: FastifyInstance, ctx: Ctx): void {
   });
 
   app.get<{ Params: EventParams }>(`${attendees}.csv`, async (req, reply) => {
-    const eventId = await requireEvent(ctx, req);
-    return reply.type("text/csv; charset=utf-8").send(Readable.from(exportCsv(ctx, eventId)));
+    const user = await requireUser(ctx, req);
+    const last = await withTeamRead(ctx.db, async (c) => {
+      const eventId = await requireEvent(c, req.params, user.id);
+      const end = await c.query<{ seq: number | null }>("SELECT max(seq) AS seq FROM tickets WHERE event_id = $1", [eventId]);
+      return end.rows[0]?.seq ?? 0;
+    });
+    return reply.type("text/csv; charset=utf-8").send(Readable.from(exportCsv(ctx, req.params, user.id, last)));
   });
 }

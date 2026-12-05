@@ -4,7 +4,7 @@ import { LIMITS } from "../config.js";
 import type { Ctx } from "../context.js";
 import { tx } from "../db/pool.js";
 import { sniffImage } from "../domain/image.js";
-import { canCoverTeam, loadTeamAccess } from "../domain/teams.js";
+import { canCoverTeam, loadTeamAccess, lockTeamAccess, withTeamRead } from "../domain/teams.js";
 import { ApiError, invalid, notFound } from "../errors.js";
 import { presentEvent, type EventRow } from "../present.js";
 
@@ -34,21 +34,24 @@ export function coversRoutes(app: FastifyInstance, ctx: Ctx): void {
     const user = await requireUser(ctx, req);
     const { orgId, eventId } = req.params;
     if (orgId.includes("\0") || eventId.includes("\0")) throw notFound("Event");
-    await requireMember(ctx.db, orgId, user.id);
-    const access = await loadTeamAccess(ctx.db, orgId, user.id);
-    const target = await ctx.db.query<EventRow>("SELECT * FROM events WHERE org_id = $1 AND id = $2", [orgId, eventId]);
-    if (!target.rows[0] || !canCoverTeam(access, target.rows[0].team_id)) throw notFound("Event");
+    await withTeamRead(ctx.db, async (c) => {
+      await requireMember(c, orgId, user.id);
+      const access = await loadTeamAccess(c, orgId, user.id);
+      const target = await c.query<EventRow>("SELECT * FROM events WHERE org_id = $1 AND id = $2", [orgId, eventId]);
+      if (!target.rows[0] || !canCoverTeam(access, target.rows[0].team_id)) throw notFound("Event");
+    });
     const data = await readUpload(req, LIMITS.coverMaxBytes);
     const mime = sniffImage(data);
     if (!mime) throw new ApiError("unsupported_media_type");
 
     return tx(ctx.db, async (c) => {
+      await lockTeamAccess(c, orgId);
+      const currentAccess = await loadTeamAccess(c, orgId, user.id);
       const result = await c.query<EventRow>(
         "SELECT * FROM events WHERE id = $1 AND org_id = $2 FOR NO KEY UPDATE",
         [eventId, orgId],
       );
       const event = result.rows[0];
-      const currentAccess = await loadTeamAccess(c, orgId, user.id);
       if (!event || !canCoverTeam(currentAccess, event.team_id)) throw notFound("Event");
       if (event.status === "cancelled") throw new ApiError("event_cancelled");
       await c.query(

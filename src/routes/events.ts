@@ -7,7 +7,7 @@ import { tx, type Client } from "../db/pool.js";
 import { lockTicketTypes, remainingByType, REMAINING_SQL } from "../domain/inventory.js";
 import { promoteWaitlist } from "../domain/waitlist.js";
 import { isValidZone, localToUtc } from "../domain/tz.js";
-import { canCoverTeam, loadTeamAccess, lockTeamOrg } from "../domain/teams.js";
+import { canCoverTeam, loadTeamAccess, lockTeamAccess, lockTeamOrg, withTeamRead } from "../domain/teams.js";
 import { ApiError, forbidden, invalid, notFound } from "../errors.js";
 import { newId } from "../ids.js";
 import { parsePage, toPage } from "../pagination.js";
@@ -116,22 +116,26 @@ export function eventsRoutes(app: FastifyInstance, ctx: Ctx): void {
   app.get<{ Params: OrgParams }>(orgEvents, async (req) => {
     const user = await requireUser(ctx, req);
     const { orgId } = req.params;
-    await memberOf(ctx.db, orgId, user.id);
-    const access = await loadTeamAccess(ctx.db, orgId, user.id);
-    const scope = `orgs:${orgId}:events`;
-    const page = parsePage(req.query, secret, scope);
-    const r = await ctx.db.query<EventRow & { seq: number }>(
-      "SELECT * FROM events WHERE org_id = $1 AND seq > $2 AND ($4::text[] IS NULL OR team_id IS NULL OR team_id = ANY($4::text[])) ORDER BY seq LIMIT $3",
-      [orgId, page.after, page.limit + 1, access.coveredTeamIds],
-    );
-    return toPage(r.rows, page, secret, presentEvent, scope);
+    return withTeamRead(ctx.db, async (c) => {
+      await memberOf(c, orgId, user.id);
+      const access = await loadTeamAccess(c, orgId, user.id);
+      const scope = `orgs:${orgId}:events`;
+      const page = parsePage(req.query, secret, scope);
+      const r = await c.query<EventRow & { seq: number }>(
+        "SELECT * FROM events WHERE org_id = $1 AND seq > $2 AND ($4::text[] IS NULL OR team_id IS NULL OR team_id = ANY($4::text[])) ORDER BY seq LIMIT $3",
+        [orgId, page.after, page.limit + 1, access.coveredTeamIds],
+      );
+      return toPage(r.rows, page, secret, presentEvent, scope);
+    });
   });
 
   app.get<{ Params: EventParams }>(orgEvent, async (req) => {
     const user = await requireUser(ctx, req);
-    const event = await memberEvent(ctx.db, req.params, user.id);
-    const types = await ticketTypes(ctx.db, event.id);
-    return { event: presentEvent(event), ticket_types: types.map(presentTicketType) };
+    return withTeamRead(ctx.db, async (c) => {
+      const event = await memberEvent(c, req.params, user.id);
+      const types = await ticketTypes(c, event.id);
+      return { event: presentEvent(event), ticket_types: types.map(presentTicketType) };
+    });
   });
 
   app.patch<{ Params: EventParams }>(orgEvent, async (req) => {
@@ -162,6 +166,8 @@ export function eventsRoutes(app: FastifyInstance, ctx: Ctx): void {
   app.post<{ Params: EventParams }>(`${orgEvent}/publish`, async (req) => {
     const user = await requireUser(ctx, req);
     return tx(ctx.db, async (c) => {
+      if (!noNul(req.params.orgId)) throw notFound("Organization");
+      await lockTeamAccess(c, req.params.orgId);
       const event = await memberEvent(c, req.params, user.id, true);
       parse(EmptyBody, req.body);
       requireActive(event);
@@ -176,6 +182,8 @@ export function eventsRoutes(app: FastifyInstance, ctx: Ctx): void {
   app.post<{ Params: EventParams }>(`${orgEvent}/ticket-types`, async (req, reply) => {
     const user = await requireUser(ctx, req);
     const ticket_type = await tx(ctx.db, async (c) => {
+      if (!noNul(req.params.orgId)) throw notFound("Organization");
+      await lockTeamAccess(c, req.params.orgId);
       const event = await memberEvent(c, req.params, user.id, true);
       const body = parse(TicketBody, req.body);
       const start = body.sales_start ?? null;
@@ -197,6 +205,8 @@ export function eventsRoutes(app: FastifyInstance, ctx: Ctx): void {
     const user = await requireUser(ctx, req);
     const { ttId } = req.params;
     return tx(ctx.db, async (c) => {
+      if (!noNul(req.params.orgId)) throw notFound("Organization");
+      await lockTeamAccess(c, req.params.orgId);
       const event = await memberEvent(c, req.params, user.id, true);
       if (!noNul(ttId)) throw notFound("Ticket type");
       const r = await c.query<Omit<TicketTypeRow, "remaining">>("SELECT * FROM ticket_types WHERE event_id = $1 AND id = $2", [event.id, ttId]);
