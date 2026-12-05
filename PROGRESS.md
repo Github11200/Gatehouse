@@ -1,0 +1,42 @@
+# Progress log (handoff file)
+
+Read this first if you are picking up the build. Newest entries at the bottom of "Log".
+
+## Where things are
+- Repo: `~/Desktop/code/antler-hackathon` (git, branch main). Spec: `SPEC.md`. Checklist: `ACCEPTANCE.md` (spec-guard).
+- Stack: Node 24 + TypeScript + Fastify 5 + Postgres 17 (`pg`, raw SQL), zod, luxon. `docker compose up` = db + app on :8080.
+- Tests: `docker compose --profile test up -d testdb` (Postgres on 127.0.0.1:55432), then `npx vitest run`. Each test file gets its own database (test/helpers.ts).
+- Clean-start check: `docker compose down -v && docker compose up -d --build`, health in ~16s (measured 10:58).
+
+## Architecture (fixed; build on it)
+- `src/config.ts` every spec value. `src/errors.ts` codes. `src/present.ts` response shapes. `src/pagination.ts` signed seq cursors.
+- `src/db/schema.sql` the full schema, applied at boot (idempotent, advisory lock).
+- Inventory: `src/domain/inventory.ts`. Lock ticket_types (sorted ids, FOR UPDATE) BEFORE orders. remaining = quantity - non-void tickets - live pending holds.
+- Webhooks: `emitWebhook()` writes to outbox in the same tx; `src/workers/outbox.ts` delivers.
+- Error precedence 401 > 404 > 403 > 400 > 409: guards first, then `parse()` (malformed JSON is deferred to parse()).
+- Route modules + worker stubs are pre-registered in `src/routes/index.ts` / `src/workers/index.ts`; each worker owns its own files.
+
+## Subagents (herdr; `hc ls`, `hc read <name>`). Briefs in prompts/briefs/
+| name | tool/model | owns | status |
+|---|---|---|---|
+| spec-guard | claude sonnet | ACCEPTANCE.md | running |
+| tz | pi gpt-6.2-sol | src/domain/tz.ts | running |
+| ssrf | pi gpt-6.2-sol | src/domain/ssrf.ts | running |
+| csv-img | pi gpt-6.1-terra | src/domain/csv.ts, image.ts | running |
+| orgs | pi gpt-6.2-sol | routes/orgs.ts | running |
+| events | pi gpt-6.2-sol | routes/events.ts (no cancel) | running |
+| webhooks | pi gpt-6.2-sol | routes/webhooks.ts, workers/outbox.ts | running |
+| orders | claude opus | routes/orders.ts, domain/orders.ts, workers/expiry.ts, test/fixtures.ts | running |
+| attendees | pi gpt-6.2-sol | routes/checkin.ts, attendees.ts, covers.ts | running |
+| qa | opencode gpt-6.2-sol | test/e2e/* black-box vs docker compose | running |
+
+Launch notes: pi needs `-ne` (extension conflict). opencode has no --model flag; model pinned in repo `opencode.json`. Claude needs the folder-trust dialog accepted (`hc keys <name> down enter`).
+
+## Next
+1. When orders lands: spawn refunds+ledger+waitlist worker (implements `promoteWaitlist` in src/domain/waitlist.ts, routes/refunds.ts, routes/waitlist.ts).
+2. Event cancel cascade (POST .../cancel) after refunds exist.
+3. Perf seed + p95 check; README.md, HARNESS.md, DECISIONS.md; break-it pass; 6pm freeze.
+
+## Log
+- 10:52 scaffold committed (cedeebe): compose, schema, auth routes, 6 auth tests green.
+- 10:58 malformed-JSON precedence fix; clean compose start 16s; 9 workers launched.
