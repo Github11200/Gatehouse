@@ -106,3 +106,13 @@ describe("resolveSafe", () => {
     await expect(resolveSafe("receiver.example", [])).rejects.toMatchObject(disallowed);
   });
 });
+
+describe("special-use ranges from security review", () => {
+  it.each(["192.0.0.1", "192.0.2.10", "198.51.100.7", "203.0.113.9", "192.88.99.1", "2001:db8::1", "2001::1", "100::1"])("blocks %s", (ip) => {
+    expect(isBlockedAddress(ip)).toBe(true);
+  });
+  it("still allows public addresses", () => {
+    expect(isBlockedAddress("8.8.8.8")).toBe(false);
+    expect(isBlockedAddress("2606:4700:4700::1111")).toBe(false);
+  });
+});

@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import { setTimeout as wait } from "node:timers/promises";
 import pg from "pg";
-import { afterAll, beforeAll, expect, it, onTestFinished } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { createPool } from "../src/db/pool.js";
 import { emitWebhook } from "../src/webhooks/emit.js";
 import { startOutbox } from "../src/workers/outbox.js";
@@ -226,4 +226,20 @@ it("hides other tenants and nested resources before checking roles or request in
   const otherPath = hook.path.replace(orgId, otherOrg.body.org.id);
   expect((await t.api("GET", `${otherPath}/deliveries?limit=bad`, { token: outside.token })).status).toBe(404);
   expect((await t.api("DELETE", otherPath, { token: outside.token })).status).toBe(404);
+});
+
+describe("security review regressions", () => {
+  it("NUL bytes in path IDs return 404, never 500", async () => {
+    const t = await startTestApp();
+    try {
+      const { token } = await register(t);
+      for (const path of ["/api/orgs/%00/webhooks", "/api/orgs/%00/events", "/api/orders/%00", "/api/events/%00"]) {
+        const r = await t.api("GET", path, { token });
+        expect(r.status, path).toBe(404);
+      }
+      expect((await t.api("GET", "/api/orgs/%00/webhooks")).status).toBe(401);
+    } finally {
+      await t.close();
+    }
+  });
 });

@@ -16,6 +16,16 @@ const LoginBody = z.object({ email: z.string().max(320), password: z.string().ma
 const failures = new Map<string, number[]>();
 const windowMs = LIMITS.loginFailureWindowSeconds * 1000;
 
+const SWEEP_AT = 10_000;
+
+// Bounded memory: once many emails are tracked, drop every expired entry.
+function sweepFailures(now: number): void {
+  if (failures.size < SWEEP_AT) return;
+  for (const [key, list] of failures) {
+    if (list.every((t) => now - t >= windowMs)) failures.delete(key);
+  }
+}
+
 function recentFailures(key: string, now: number): number[] {
   const list = (failures.get(key) ?? []).filter((t) => now - t < windowMs);
   if (list.length) failures.set(key, list);
@@ -60,6 +70,7 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx): void {
     const row = r.rows[0];
     const ok = await verifyPassword(body.password, row?.password_hash ?? (await DUMMY_HASH));
     if (!row || !ok) {
+      sweepFailures(Date.now());
       failures.set(key, [...recentFailures(key, Date.now()), Date.now()]);
       throw new ApiError("unauthenticated", "Invalid email or password");
     }

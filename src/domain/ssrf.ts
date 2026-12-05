@@ -14,11 +14,14 @@ function blockedIPv4(a: number, b: number): boolean {
     || (a === 198 && (b === 18 || b === 19));
 }
 
+// Special-use /24 blocks that are never valid public destinations.
+const SPECIAL_V4_24 = new Set(["192.0.0", "192.0.2", "192.88.99", "198.51.100", "203.0.113"]);
+
 export function isBlockedAddress(ip: string): boolean {
   const family = isIP(ip);
   if (family === 4) {
     const [a, b] = ip.split(".").map(Number);
-    return blockedIPv4(a, b);
+    return blockedIPv4(a, b) || SPECIAL_V4_24.has(ip.split(".").slice(0, 3).join("."));
   }
   if (family !== 6 || ip.includes("%")) return true;
 
@@ -41,6 +44,9 @@ export function isBlockedAddress(ip: string): boolean {
     return blockedIPv4(g >>> 8, g & 0xff);
   }
   if (a === 0x2002) return blockedIPv4(b >>> 8, b & 0xff);
+  // 2001:db8::/32 documentation, 2001::/32 Teredo, 100::/64 discard.
+  if (a === 0x2001 && (b === 0x0db8 || b === 0)) return true;
+  if (a === 0x0100 && b === 0 && c === 0 && d === 0) return true;
   return false;
 }
 
