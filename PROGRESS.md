@@ -60,3 +60,4 @@ Launch notes: copilot: `copilot --allow-all-tools -i "<brief>"`. pi needs `-ne` 
 - 11:09 spawned sec-rules (pi sol): user's security rule list -> ACCEPTANCE.md section + tests + fixes. Sent qa verify, copilot rescan.
 - 11:10 QA verify vs compose: 42/43, startup 14.5s, 0 app failures (1 test-isolation bug in test/e2e/auth.test.ts, qa fixing).
 - 11:12 copilot rescan: 3 findings (2 medium, 1 low) all fixed + regression tests. Spawned perf (pi sol) and docs (pi terra).
+- 11:13 LIMITS (user, 12:05): Codex/GPT session ~60% used, Claude ~30%. New work -> Copilot (`copilot --allow-all-tools -i "<brief>"`). docs moved to copilot; qa (opencode) killed, reruns of test/e2e go to copilot. perf + sec-rules stay on pi sol to finish.
