@@ -224,6 +224,11 @@ export function ordersRoutes(app: FastifyInstance, ctx: Ctx): void {
     // The key row is inserted first in the same transaction: a concurrent request with the same key
     // waits on the unique index, and a failed request rolls its key back.
     const result = await tx(ctx.db, async (c) => {
+      // Every order on a ticket type queues on its row lock until commit, so the commit's WAL flush
+      // is paid once per order in line. Order creation moves no money (a hold, or a free ticket), so it
+      // commits without waiting for the flush: a database crash can lose only the last ~200 ms of new
+      // orders, never leave them half-written. Payments, refunds and transfers still commit durably.
+      await c.query("SET LOCAL synchronous_commit = off");
       const ins = await c.query(
         "INSERT INTO idempotency_keys (user_id, scope, key, request_hash) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
         [...idem, hash],

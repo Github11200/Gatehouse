@@ -21,13 +21,15 @@ export interface PromoCodeRow {
 
 // Lock orders before releasing their redemptions so an in-progress payment can
 // settle first. Apply the release only to orders selected under that lock.
-export async function releaseExpiredPromoRedemptions(c: Client, promoId: string): Promise<void> {
+// With userId, only that user's redemptions are released: enough for the once-per-user check, and
+// independent of how many others redeemed the code. Without it, every stale redemption is released.
+export async function releaseExpiredPromoRedemptions(c: Client, promoId: string, userId?: string): Promise<void> {
   await c.query(
     `WITH qualifying AS MATERIALIZED (
        SELECT o.id
        FROM promo_redemptions r
        JOIN orders o ON o.id = r.order_id
-       WHERE r.promo_code_id = $1
+       WHERE r.promo_code_id = $1${userId ? " AND r.user_id = $2" : ""}
          AND NOT r.released
          AND (o.status = 'expired'
            OR o.status = 'cancelled'
@@ -38,7 +40,7 @@ export async function releaseExpiredPromoRedemptions(c: Client, promoId: string)
      UPDATE promo_redemptions r SET released = true
      FROM qualifying q
      WHERE r.order_id = q.id AND NOT r.released`,
-    [promoId],
+    userId ? [promoId, userId] : [promoId],
   );
 }
 
@@ -75,7 +77,8 @@ export async function lockAndValidatePromo(
 // Call with the promo row still locked, after every 400 check for the order.
 // Concurrent redemptions queue on that lock, so these counts are checked fresh.
 export async function checkPromoRedemptions(c: Client, promo: PromoCodeRow, userId: string): Promise<void> {
-  await releaseExpiredPromoRedemptions(c, promo.id);
+  // A capped code counts every live redemption, at most max_redemptions rows; an uncapped one only checks this user.
+  await releaseExpiredPromoRedemptions(c, promo.id, promo.max_redemptions === null ? userId : undefined);
   const { rows: [used] } = await c.query(
     "SELECT 1 FROM promo_redemptions WHERE promo_code_id = $1 AND user_id = $2 AND NOT released",
     [promo.id, userId],

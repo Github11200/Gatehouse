@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { buyTickets, order, pay, setupEvent } from "./fixtures.js";
+import { buyTickets, order, pay, setupEvent, type TicketTypeInput } from "./fixtures.js";
 import { register, type TestApp } from "./helpers.js";
 
 const configuredBase = process.env["BASE_URL"];
@@ -350,13 +350,34 @@ describe.skipIf(!reachable)("hot ticket type under 50 concurrent clients", () =>
     return value;
   };
 
-  async function hotEvent(quantity: number) {
-    const { eventId, ticketTypes: [hot] } = await setupEvent(t, [{ name: "Hot", quantity, price_cents: 2500, max_per_order: 10 }]);
-    const buyers = await Promise.all(Array.from({ length: CLIENTS }, () => register(t, "Hot Buyer")));
+  // One published event whose only ticket type is the hot one. `spec` is a quantity or extra ticket type fields.
+  async function hotEvent(spec: number | Record<string, unknown>, opts: { buyers?: number; tax_rate_bps?: number } = {}) {
+    const fields = typeof spec === "number" ? { quantity: spec } : spec;
+    const fixture = await setupEvent(t, [{ name: "Hot", price_cents: 2500, max_per_order: 10, ...fields } as TicketTypeInput]);
+    const { eventId, ticketTypes: [hot] } = fixture;
+    if (opts.tax_rate_bps !== undefined) {
+      expect(await t.api("PATCH", `/api/orgs/${fixture.orgId}/events/${eventId}`, {
+        token: fixture.owner.token, body: { tax_rate_bps: opts.tax_rate_bps } })).toMatchObject({ status: 200 });
+    }
+    const buyers = await Promise.all(Array.from({ length: opts.buyers ?? CLIENTS }, () => register(t, "Hot Buyer")));
+    const post = (i: number, body: Record<string, unknown>) => t.api("POST", `/api/events/${eventId}/orders`, {
+      token: buyers[i % buyers.length]!.token, headers: { "idempotency-key": `hot-${eventId}-${i}` }, body });
     const send = (i: number) =>
-      order(t, buyers[i % CLIENTS]!.token, eventId, [{ ticket_type_id: hot!.id, quantity: 1 }], `hot-${eventId}-${i}`);
+      order(t, buyers[i % buyers.length]!.token, eventId, [{ ticket_type_id: hot!.id, quantity: 1 }], `hot-${eventId}-${i}`);
     const remaining = async () => (await t.api("GET", `/api/events/${eventId}`)).body.ticket_types[0].remaining as number;
-    return { eventId, send, remaining };
+    return { ...fixture, hot: hot!, post, send, remaining };
+  }
+
+  // 100 warmup + 1000 measured orders; every one must be 201 and the measured p95 must fit the budget.
+  async function hotRun(label: string, send: (i: number) => Promise<{ status: number; body: any }>) {
+    const bodies: any[] = [];
+    const record = async (i: number) => { const r = await send(i); bodies[i] = r.body; return r; };
+    const warmup = await closedLoop(100, record);
+    const measured = await closedLoop(1000, (i) => record(i + 100));
+    expect(warmup.filter((r) => r.status !== 201)).toEqual([]);
+    expect(measured.filter((r) => r.status !== 201)).toEqual([]);
+    expect(p95(measured, label)).toBeLessThan(P95_BUDGET_MS);
+    return bodies;
   }
 
   it("keeps order creation p95 under 500 ms with 50 buyers on one ticket type, and holds exactly what it sold", async () => {
@@ -389,5 +410,47 @@ describe.skipIf(!reachable)("hot ticket type under 50 concurrent clients", () =>
     expect(results.filter((r) => r.status !== 201 && r.status !== 200)).toEqual([]);
     expect(results.filter((r) => r.status === 201)).toHaveLength(500);
     expect(p95(results.filter((r) => r.status === 200), "event reads during hot orders")).toBeLessThan(P95_BUDGET_MS);
+  }, 120_000);
+
+  it("keeps p95 under 500 ms when every order redeems the same promo code on one ticket type", async () => {
+    const quantity = 5000;
+    const { orgId, eventId, owner, hot, post, remaining } = await hotEvent(quantity, { buyers: 1100 });
+    const promoPath = `/api/orgs/${orgId}/events/${eventId}/promo-codes`;
+    expect(await t.api("POST", promoPath, { token: owner.token,
+      body: { code: "HOT10", discount_type: "percent", discount_value: 10, max_redemptions: null } })).toMatchObject({ status: 201 });
+    await hotRun("hot promo order create", (i) =>
+      post(i, { promo_code: "HOT10", items: [{ ticket_type_id: hot.id, quantity: 1 }] }));
+    expect(await remaining()).toBe(quantity - 1100);
+    const promos = await t.api("GET", promoPath, { token: owner.token });
+    expect(promos.body.items.find((p: { code: string }) => p.code === "HOT10")?.redemptions).toBe(1100);
+  }, 180_000);
+
+  it("keeps p95 under 500 ms when every order holds a distinct seat on one seated ticket type", async () => {
+    const { eventId, hot, post } = await hotEvent({ quantity: undefined, seats: Array.from({ length: 1200 }, (_, i) => `S${i + 1}`) });
+    await hotRun("hot seated order create", (i) =>
+      post(i, { items: [{ ticket_type_id: hot.id, seats: [`S${i + 1}`] }] }));
+    let held = 0;
+    let cursor: string | null = "";
+    while (cursor !== null) {
+      const map = await t.api("GET", `/api/events/${eventId}/ticket-types/${hot.id}/seats?limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
+      expect(map.status).toBe(200);
+      held += map.body.items.filter((seat: { status: string }) => seat.status === "held").length;
+      cursor = map.body.next_cursor ?? null;
+    }
+    expect(held).toBe(1100);
+  }, 120_000);
+
+  it("keeps p95 under 500 ms when every order on one free ticket type is paid and issued at once", async () => {
+    const quantity = 2000;
+    const { send, remaining } = await hotEvent({ quantity, price_cents: 0, fee_cents: 0 });
+    const bodies = await hotRun("hot free order create", send);
+    expect(bodies.filter((b) => b?.order?.status !== "paid" || b?.tickets?.length !== 1)).toEqual([]);
+    expect(await remaining()).toBe(quantity - 1100);
+  }, 120_000);
+
+  it("keeps p95 under 500 ms with a fee and event tax on one ticket type, and totals every order exactly", async () => {
+    const { send } = await hotEvent({ quantity: 2000, price_cents: 2500, fee_cents: 300 }, { tax_rate_bps: 1300 });
+    const bodies = await hotRun("hot taxed order create", send);
+    expect(bodies.filter((b) => b?.order?.total_cents !== 2500 + 300 + 364)).toEqual([]);
   }, 120_000);
 });

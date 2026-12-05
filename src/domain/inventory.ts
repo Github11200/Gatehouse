@@ -2,15 +2,20 @@ import type { Client } from "../db/pool.js";
 
 // remaining = quantity - non-void tickets - units held by live pending orders.
 // Use the statement's time so inventory reads after a lock wait don't see stale holds.
+// Each item or seat looks up its own order by primary key. A join lets the planner hash every pending
+// order in the database instead, which grows with all traffic and runs while the ticket-type lock is held.
 export const REMAINING_SQL = `
   CASE WHEN tt.seated THEN
-    (SELECT count(*) FROM seats s LEFT JOIN orders so ON so.id = s.order_id
+    (SELECT count(*) FROM seats s
       WHERE s.ticket_type_id = tt.id AND (s.status = 'available'
-         OR (s.status = 'held' AND so.status = 'pending' AND so.expires_at <= statement_timestamp())))
+         OR (s.status = 'held' AND (SELECT so.status = 'pending' AND so.expires_at <= statement_timestamp()
+                                      FROM orders so WHERE so.id = s.order_id))))
   ELSE tt.quantity
     - (SELECT count(*) FROM tickets t WHERE t.ticket_type_id = tt.id AND t.status <> 'void')
-    - COALESCE((SELECT sum(oi.quantity) FROM order_items oi JOIN orders o ON o.id = oi.order_id
-                  WHERE oi.ticket_type_id = tt.id AND o.status = 'pending' AND o.expires_at > statement_timestamp()), 0)
+    - COALESCE((SELECT sum(oi.quantity) FROM order_items oi
+                  WHERE oi.ticket_type_id = tt.id
+                    AND (SELECT o.status = 'pending' AND o.expires_at > statement_timestamp()
+                           FROM orders o WHERE o.id = oi.order_id)), 0)
   END`;
 
 export async function remainingByType(c: Client, ticketTypeIds: string[]): Promise<Map<string, number>> {
@@ -27,7 +32,7 @@ export async function remainingByType(c: Client, ticketTypeIds: string[]): Promi
 // statement: a new statement takes a fresh snapshot, so it sees every hold committed before the lock.
 export async function availabilityByType(c: Client, ticketTypeIds: string[]): Promise<Map<string, { remaining: number; waitlisted: number }>> {
   const r = await c.query<{ id: string; remaining: number; waitlisted: number }>(
-    `SELECT tt.id, (${REMAINING_SQL})::int AS remaining,
+    `SELECT tt.id, (CASE WHEN tt.seated THEN 0 ELSE ${REMAINING_SQL} END)::int AS remaining,
             (SELECT count(*) FROM waitlist_entries w WHERE w.ticket_type_id = tt.id)::int AS waitlisted
        FROM ticket_types tt WHERE tt.id = ANY($1)`,
     [ticketTypeIds],

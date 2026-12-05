@@ -53,8 +53,8 @@ phase 0  clean clone + working-tree diff -> docker compose up (12.0 s to health)
          -> verify skill + walkthrough.sh (main 154/154, expiry 11/11, webhook 21/21)
          -> restart keeps data, down -v empties it
    |
-phase 1  npm run typecheck (clean) + npx vitest run (48 files, 627 tests)
-         + live suites: e2e 43/43, live-concurrency 8/8, fuzz 1/1
+phase 1  npm run typecheck (clean) + npx vitest run (48 files, 628 tests)
+         + live suites: e2e 43/43, live-concurrency 15/15, fuzz 1/1
    |
 phase 2  8 edge-case agents in parallel, one test file each:
          auth, precedence, teams, money, promo, seats, transfers, io

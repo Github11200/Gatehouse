@@ -168,7 +168,7 @@ Scanner results for this build (Semgrep, CodeQL, OSV-Scanner, npm audit, gitleak
 
 Run all commands from the repository root on the Docker host.
 
-Unit and integration suite: 48 files, 627 tests, all pass. Each test file gets its own database on the `testdb` service.
+Unit and integration suite: 48 files, 628 tests, all pass. Each test file gets its own database on the `testdb` service.
 
 ```sh
 npm ci
@@ -182,7 +182,7 @@ Live suites run over HTTP against the real stack:
 ```sh
 docker compose up -d --build --wait
 RUN_LIVE=1 BASE_URL=http://localhost:8080 npx vitest run test/e2e                      # black-box contract, 43/43
-RUN_LIVE=1 BASE_URL=http://localhost:8080 npx vitest run test/live-concurrency.test.ts  # races + hot ticket type p95, 11/11 (--silent=false prints p95)
+RUN_LIVE=1 BASE_URL=http://localhost:8080 npx vitest run test/live-concurrency.test.ts  # races + hot ticket type p95, 15/15 (--silent=false prints p95)
 RUN_LIVE=1 BASE_URL=http://localhost:8080 npx vitest run test/fuzz.test.ts             # SecLists payloads, 1/1
 ```
 
@@ -209,20 +209,33 @@ npx --no-install tsx test/perf/load.ts
 
 | Route | p95 (ms) |
 |---|---|
-| Public events list | 37.11 |
-| Event detail | 13.67 |
-| Order detail | 23.14 |
-| Org orders list | 48.65 |
-| Attendees list | 35.14 |
-| Ledger | 52.74 |
-| Create order, spread across ticket types | 51.33 |
-| Create order, one hot ticket type | 411.00 |
+| Public events list | 36.57 |
+| Event detail | 16.36 |
+| Order detail | 21.05 |
+| Org orders list | 53.48 |
+| Attendees list | 35.06 |
+| Ledger | 54.17 |
+| Create order, spread across ticket types | 35.40 |
+| Create order, one hot ticket type | 231.79 |
 
-Every route is under the 500 ms target. The hot-type case queues on one ticket-type row lock, so its margin is thin: p95 is about 50 x the time one order holds that lock (~8 ms, mostly database round trips and commit). Typical runs land at 375-445 ms; on this laptop an occasional run stalls past 500 ms. `test/live-concurrency.test.ts` ("hot ticket type under 50 concurrent clients") asserts this budget, plus exact stock under load and fast reads during the hot write path.
+Every route is under the 500 ms target. When every order targets one ticket type, orders queue on that type's row lock, so p95 is about 50 x the time one order holds the lock. Three things held it longest: the stock query joined every pending order in the database, the commit waited for its WAL flush, and a promo order re-scanned every redemption of its code. Now the stock query looks up each item's order by primary key (4.5 ms to 1.8 ms, independent of other events' traffic), seated types skip the unused stock count, an uncapped promo code releases only this buyer's stale redemption, and order creation commits with `synchronous_commit = off`. Locking and lock order are unchanged.
+
+`test/live-concurrency.test.ts` ("hot ticket type under 50 concurrent clients", 7 tests, 100 warmup + 1,000 measured orders each) asserts the budget. p95 in ms over two clean runs:
+
+| Hot case | Run 1 | Run 2 |
+|---|---|---|
+| Plain | 191 | 170 |
+| Sell-out, exact stock | 140 | 109 |
+| Reads during hot orders | 31 | 24 |
+| One promo code, 1,100 buyers | 228 | 220 |
+| Seated, 1,200 seats | 143 | 139 |
+| Free, paid and issued at once | 317 | 246 |
+| Fee + 13% tax | 251 | 168 |
 
 ## Known limitations
 
 - Webhook delivery is at least once across a crash. Receivers should deduplicate by event id. Delivery stops after 5 attempts.
-- Concurrent orders on one ticket type queue on its row lock: p95 375-445 ms at 50 clients, with occasional runs over 500 ms on a busy machine. The next step is a held/sold counter on the ticket type so the lock is held for fewer queries.
+- Concurrent orders on one ticket type queue on its row lock: p95 109-317 ms at 50 clients. The next step is a held/sold counter on the ticket type so the lock is held for fewer queries.
+- Order creation commits asynchronously. A Postgres crash can lose the last ~200 ms of new orders and holds, never half-write them. Payments, refunds, transfers and check-in commit durably.
 - Payments are mocked. Only the documented test card numbers work.
 - The Compose file ships a default database password for local use. Set `POSTGRES_PASSWORD` in production.

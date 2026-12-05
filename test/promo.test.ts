@@ -160,6 +160,32 @@ describe("promo codes (HTTP)", () => {
       .toBe(1);
   });
 
+  it("lets a buyer reuse an uncapped code after their order expires, and counts right once it is capped", async () => {
+    const { owner, orgId, eventId, ticketTypes: [type] } = await setupEvent(t);
+    const a = await register(t), b = await register(t), c = await register(t);
+    const promo = await create(orgId, eventId, owner.token, { code: "OPEN", discount_type: "amount", discount_value: 100 });
+    expect(promo.status).toBe(201);
+    const first = await redeem(eventId, a.token, type.id, "OPEN");
+    expect(first.status).toBe(201);
+    expect((await redeem(eventId, b.token, type.id, "OPEN")).status).toBe(201);
+    const db = createPool(t.config.databaseUrl);
+    try {
+      await db.query("UPDATE orders SET expires_at = clock_timestamp() WHERE id = $1", [first.body.order.id]);
+    } finally {
+      await db.end();
+    }
+    expect((await redeem(eventId, a.token, type.id, "OPEN")).status).toBe(201);
+    const again = await redeem(eventId, b.token, type.id, "OPEN");
+    expect(again.status).toBe(409);
+    expect(again.body.error.code).toBe("promo_code_already_used");
+    const capped = await t.api("PATCH", `${path(orgId, eventId)}/${promo.body.promo_code.id}`, { token: owner.token, body: { max_redemptions: 2 } });
+    expect(capped.status).toBe(200);
+    expect(capped.body.promo_code.redemptions).toBe(2);
+    const full = await redeem(eventId, c.token, type.id, "OPEN");
+    expect(full.status).toBe(409);
+    expect(full.body.error.code).toBe("promo_code_exhausted");
+  });
+
   it("rejects ineligible and out-of-window codes, and cannot lower the cap below usage", async () => {
     const { owner, orgId, eventId, ticketTypes } = await setupEvent(t, [{}, {}]);
     const a = await register(t), b = await register(t);

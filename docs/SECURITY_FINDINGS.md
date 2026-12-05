@@ -6,8 +6,8 @@ Scope: the working tree (`main` plus uncommitted final-test fixes), tested from 
 
 | Tool / pass | Scope | Result |
 |---|---|---|
-| `npx vitest run` (non-live) | 48 files, 627 tests | all pass |
-| Live suites, clean stack, `RUN_LIVE=1 BASE_URL=http://localhost:8080` | test/e2e, test/live-concurrency, test/fuzz | 43/43, 8/8, 1/1 |
+| `npx vitest run` (non-live) | 48 files, 628 tests | all pass |
+| Live suites, clean stack, `RUN_LIVE=1 BASE_URL=http://localhost:8080` | test/e2e, test/live-concurrency, test/fuzz | 43/43, 15/15, 1/1 |
 | Verify walkthrough (`.claude/skills/verify/walkthrough.sh`) | main, expiry, webhook | 154/154, 11/11, 21/21 |
 | Edge suites (8 new files, 311 tests) | auth, precedence, teams, money, promo, seats, transfers, I/O | all pass after the fixes below |
 | Interrogate adversaries (access/transfers, money/seats) | 29 probe tests | 24 pass; 5 failures, 2 root causes (fixed item 2 and open item 1 below) |

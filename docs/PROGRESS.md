@@ -88,12 +88,12 @@ State: ready to submit. Only the submission email is pending (ACCEPTANCE.md M3).
 | Check | Result |
 |---|---|
 | `npm run typecheck` | clean |
-| `npx vitest run` (non-live) | 48 files, 627 tests, all pass (was 40 files / 294) |
+| `npx vitest run` (non-live) | 48 files, 628 tests, all pass (was 40 files / 294) |
 | New edge suites | edge-auth 29, edge-precedence 32, edge-teams 39, edge-money 39, edge-promo 36, edge-seats 38, edge-transfers 27, edge-io 71 |
-| Live, clean `docker compose up` (`RUN_LIVE=1 BASE_URL=http://localhost:8080`) | test/e2e 43/43, test/live-concurrency 11/11 (incl. 3 hot ticket type load tests), test/fuzz 1/1 |
+| Live, clean `docker compose up` (`RUN_LIVE=1 BASE_URL=http://localhost:8080`) | test/e2e 43/43, test/live-concurrency 15/15 (incl. 7 hot ticket type load tests), test/fuzz 1/1 |
 | Verify walkthrough (`.claude/skills/verify/walkthrough.sh main\|expiry\|webhook`) | 154/154, 11/11, 21/21 |
 | Startup, `down -v` to health 200 | 12.0 s; data survives `restart`, `down -v` empties it |
-| Load (test/perf/load.ts, 50 workers, 1,000 requests per route, 0 errors) | every p95 under 500 ms; worst 403.56 ms (order create, all on one ticket type) |
+| Load (test/perf/load.ts, 50 workers, 1,000 requests per route, 0 errors) | every p95 under 500 ms; worst 231.79 ms (order create, all on one ticket type) |
 
 Live races (test/live-concurrency): promo cap 5 with 30 buyers gives 5 wins; one user with 10 keys gives 1 redemption; one key sent 20 times gives 1 order; 20 overlapping seat orders sell each seat once; transfer vs check-in, transfer vs refund and two transfers each have exactly one winner.
 
@@ -106,3 +106,5 @@ Fixed in this run (each with a regression test):
 6. Hardening: npm/npx removed from the runtime image (Trivy 24 CVEs to 0); explicit GCM auth tag length (`src/pagination.ts`).
 
 Fixed after the docs pass (226f169, regression tests in test/edge-precedence.test.ts): the medium on order-creation error precedence (every 400 before any 409) and two lows (path ids over 100 characters returned 400 before 401/404; an empty JSON PATCH body returned 200). Nothing in the app is open; see SECURITY_FINDINGS.md.
+
+- 17:07 hot ticket type fix. Sampling pg_stat_activity during a hot run showed three costs under the ticket-type lock: the stock query joined every pending order (15,322 rows, 4.5 ms), the commit's WAL flush, and a promo re-scan of every redemption of the code. Fixed with a per-row order lookup (1.8 ms), no stock count for seated types, buyer-scoped promo release for uncapped codes, and an async commit on order creation (see DECISIONS.md). Hot p95 went from 395-966 ms to 109-317 ms across 7 live cases; live-concurrency 15/15 on two clean runs; load test hot create 231.79 ms, spread 35.40 ms; default suite 627 tests pass; e2e + fuzz 44/44.

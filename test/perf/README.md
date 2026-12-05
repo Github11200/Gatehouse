@@ -17,18 +17,20 @@ Each scenario runs separately with 50 closed-loop workers, with one in-flight re
 
 ## Results
 
-Local i7-12700H (20 logical CPUs), Node 26.9.0 load client, Compose app on Node 24.23.0 and PostgreSQL 17.12. Two runs on fresh volumes. p50, p95 and max are from the repeat run; the first p95 is included to show run-to-run variation. Both runs had zero warmup and measured errors.
+Local i7-12700H (20 logical CPUs), Compose app on Node 24 and PostgreSQL 17, one run on a fresh volume on 2026-12-05, after the hot-path fix. Zero warmup and measured errors.
 
-| Route | p50 | p95 | Max | Errors / 1,000 | First-run p95 |
-|---|---:|---:|---:|---:|---:|
-| `GET /api/events` | 26.97 | 37.66 | 48.45 | 0 | 102.56 |
-| `GET /api/events/:eventId` | 7.97 | 16.00 | 28.06 | 0 | 70.03 |
-| `GET /api/orders/:orderId` | 10.24 | 18.11 | 24.84 | 0 | 37.56 |
-| `GET /api/orgs/:orgId/orders` | 30.22 | 35.68 | 42.32 | 0 | 45.22 |
-| `GET /api/orgs/:orgId/events/:eventId/attendees` | 20.41 | 24.50 | 31.85 | 0 | 25.72 |
-| `GET /api/orgs/:orgId/ledger` | 15.44 | 19.46 | 25.17 | 0 | 18.57 |
-| `POST /api/events/:eventId/orders` (one hot type) | 369.88 | 384.22 | 402.04 | 0 | 433.13 |
-| `POST /api/events/:eventId/orders` (200 types) | 38.91 | 64.46 | 81.56 | 0 | 51.49 |
+| Route | p50 | p95 | Max | Errors / 1,000 |
+|---|---:|---:|---:|---:|
+| `GET /api/events` | 27.91 | 36.57 | 44.22 | 0 |
+| `GET /api/events/:eventId` | 11.40 | 16.36 | 20.87 | 0 |
+| `GET /api/orders/:orderId` | 15.83 | 21.05 | 25.68 | 0 |
+| `GET /api/orgs/:orgId/orders` | 40.03 | 53.48 | 62.43 | 0 |
+| `GET /api/orgs/:orgId/events/:eventId/attendees` | 27.80 | 35.06 | 42.49 | 0 |
+| `GET /api/orgs/:orgId/ledger` | 45.41 | 54.17 | 59.68 | 0 |
+| `POST /api/events/:eventId/orders` (one hot type) | 198.94 | 231.79 | 236.28 | 0 |
+| `POST /api/events/:eventId/orders` (200 types) | 25.66 | 35.40 | 50.53 | 0 |
+
+Before the fix the hot type measured 384–433 ms p95 here.
 
 ## What limits each route
 
@@ -42,7 +44,7 @@ Single-query execution times below are from `EXPLAIN (ANALYZE, BUFFERS)` immedia
 | Org order list | Fetches 51 orders (0.058 ms for the page query), then batches item lookup and presents 50 orders with nested items. Session and membership checks also run. |
 | Attendee list | Session, membership and event checks plus one page query (0.061 ms for 51 candidates, no search), then formats 50 tickets. It does not load all 2,000 attendees. |
 | Ledger | Auth and owner checks, plus a bounded page and a whole-org aggregate. PostgreSQL scanned 5,000 rows for the summary and fetched 51 for the page in 1.348 ms combined. The full summary, not paging, is the part that grows with ledger size. |
-| Hot create | The transaction locks the ticket-type row with `FOR UPDATE` and holds it through inventory checks and writes. With a 20-connection app pool, the repeat run sampled up to 19 PostgreSQL sessions waiting on the ticket-type lock; other requests can queue for a pool slot. The uncontended `LockRows` query took 0.098 ms. The locked inventory query took 2.483 ms after the first run: an index-only count over 1,600 tickets and a hash join of live pending orders (`orders_pending_expiry`) with type-specific items (`order_items_tt`). That query adds to lock hold time, but a single execution does not explain a 384–433 ms HTTP p95. |
+| Hot create | Every order on the type waits on its row lock (`FOR UPDATE`) until the holder commits, so p95 is about 50 x the lock hold time. Sampling `pg_stat_activity` showed up to 19 of 20 pool sessions waiting on that lock. The holder's time went mostly to the stock query, which hash-joined every pending order in the database (4.5 ms with 15,322 pending orders), and to the commit's WAL flush. The stock query now looks up each item's order by primary key (1.8 ms, independent of other events), and order creation commits without waiting for the flush (DECISIONS.md). |
 | Spread create | Same validation, availability, idempotency and writes, but distributed row locks let multiple transactions proceed at once. Pooling, SQL round trips and commits remain; contention on one type no longer dominates. |
 
 All routes met the strict 500 ms p95 target; no production query or index was changed.
