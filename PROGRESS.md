@@ -58,3 +58,4 @@ Launch notes: copilot: `copilot --allow-all-tools -i "<brief>"`. pi needs `-ne` 
 - 11:07 QA 20/25 vs compose; fixed: unknown body fields now 400 (parse() strict; parseQuery for query strings). Unit+integration 162/165 (3 wait on cancel). DECISIONS.md started.
 - 11:09 refunds/ledger/waitlist/cancel + orders functional tests done. Full non-e2e suite 168/168. All builders finished; only qa + copilot-sec (idle) remain.
 - 11:09 spawned sec-rules (pi sol): user's security rule list -> ACCEPTANCE.md section + tests + fixes. Sent qa verify, copilot rescan.
+- 11:10 QA verify vs compose: 42/43, startup 14.5s, 0 app failures (1 test-isolation bug in test/e2e/auth.test.ts, qa fixing).
