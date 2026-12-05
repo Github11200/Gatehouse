@@ -31,6 +31,11 @@ No setup is needed. `docker-compose.yml` supplies every default. You can overrid
 
 Node.js 24 and TypeScript, Fastify 5, PostgreSQL 17 with raw SQL (`pg`), zod for validation and luxon for time zones.
 
+![Architecture: client → Fastify app → routes → domain → PostgreSQL transaction, with the webhook outbox and expiry workers](docs/architecture.svg)
+
+<details>
+<summary>Text version</summary>
+
 ```text
 client
   |  HTTP + bearer token
@@ -58,6 +63,8 @@ PostgreSQL transaction          row locks; business rows and webhook outbox rows
 expiry worker (src/workers/expiry.ts)
   expires pending holds -> releases seats and promo redemptions -> promotes the waitlist
 ```
+
+</details>
 
 ### Module map (`src/`)
 
