@@ -28,9 +28,10 @@ Read this first if you are picking up the build. Newest entries at the bottom of
 | webhooks | pi gpt-6.2-sol | routes/webhooks.ts, workers/outbox.ts | running |
 | orders | claude opus | routes/orders.ts, domain/orders.ts, workers/expiry.ts, test/fixtures.ts | running |
 | attendees | pi gpt-6.2-sol | routes/checkin.ts, attendees.ts, covers.ts | running |
+| copilot-sec | copilot (gpt-6-luna) | SECURITY-REVIEW.md (read-only review; send "rescan") | running |
 | qa | opencode gpt-6.2-sol | test/e2e/* black-box vs docker compose | running |
 
-Launch notes: pi needs `-ne` (extension conflict). opencode has no --model flag; model pinned in repo `opencode.json`. Claude needs the folder-trust dialog accepted (`hc keys <name> down enter`).
+Launch notes: copilot: `copilot --allow-all-tools -i "<brief>"`. pi needs `-ne` (extension conflict). opencode has no --model flag; model pinned in repo `opencode.json`. Claude needs the folder-trust dialog accepted (`hc keys <name> down enter`).
 
 ## Next
 1. When orders lands: spawn refunds+ledger+waitlist worker (implements `promoteWaitlist` in src/domain/waitlist.ts, routes/refunds.ts, routes/waitlist.ts).
@@ -42,3 +43,4 @@ Launch notes: pi needs `-ne` (extension conflict). opencode has no --model flag;
 - 10:58 malformed-JSON precedence fix; clean compose start 16s; 9 workers launched.
 - 10:57 tz, ssrf, csv/image domain modules done + reviewed; 95 unit tests green. Claude workers were stuck on MCP prompt until now (press enter).
 - 10:58 orgs/members done + reviewed (8 tests); fixed member-add body validation order.
+- 10:58 copilot-sec security reviewer launched. Policy: pi is the main builder; copilot for independent review.
