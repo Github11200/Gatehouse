@@ -15,10 +15,10 @@ import { newId, sha256 } from "../ids.js";
 import { parsePage, toPage } from "../pagination.js";
 import { presentTicket, type EventRow, type OrderItemRow, type OrderRow, type TicketRow } from "../present.js";
 import { emitWebhook } from "../webhooks/emit.js";
-import { int, MALFORMED_JSON, parse } from "../validate.js";
+import { int, parse, requireEmptyBody } from "../validate.js";
 
 const OrderBody = z.object({
-  items: z.array(z.object({
+  items: z.array(z.strictObject({
     ticket_type_id: z.string().min(1).max(200).refine(noNul, "invalid id"),
     quantity: int(1, LIMITS.quantityMax),
   })).min(1).max(100),
@@ -43,9 +43,10 @@ function aggregate(items: Line[]): Line[] {
   return [...sums].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([ticket_type_id, quantity]) => ({ ticket_type_id, quantity }));
 }
 
+const PayBody = z.strictObject({ card_number: z.unknown().optional() });
+
 function cardResult(body: unknown): "success" | "declined" {
-  if (body === MALFORMED_JSON) throw invalid("Malformed JSON body");
-  const card = typeof body === "object" && body !== null ? (body as { card_number?: unknown }).card_number : undefined;
+  const { card_number: card } = parse(PayBody, body);
   if (card === CARDS.success) return "success";
   if (card === CARDS.declined) return "declined";
   throw new ApiError("invalid_card", "Card number is not valid");
@@ -177,6 +178,7 @@ export function ordersRoutes(app: FastifyInstance, ctx: Ctx): void {
     const user = await requireUser(ctx, req);
     const { orderId } = req.params;
     if (!(await visibleOrder(ctx.db, orderId, user.id)).isBuyer) throw forbidden();
+    requireEmptyBody(req.body);
     return tx(ctx.db, async (c) => {
       const locked = await lockOrder(c, orderId);
       if (!locked) throw notFound("Order");

@@ -16,7 +16,7 @@ import { email, parse, parseQuery } from "../validate.js";
 import { readUpload } from "./covers.js";
 
 const attendees = "/api/orgs/:orgId/events/:eventId/attendees";
-const Search = z.object({ q: z.string().refine((value) => !value.includes("\0")).optional() });
+const Search = z.object({ q: z.string().max(LIMITS.stringMax).refine((value) => !value.includes("\0")).optional() });
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const emailField = email();
 const exportBatchSize = 1000;

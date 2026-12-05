@@ -8,7 +8,7 @@ import { ApiError, forbidden, notFound } from "../errors.js";
 import { newId } from "../ids.js";
 import { parsePage, toPage } from "../pagination.js";
 import { presentOrg, presentUser, type OrgRow, type UserRow } from "../present.js";
-import { email, nonEmpty, parse } from "../validate.js";
+import { email, nonEmpty, parse, requireEmptyBody } from "../validate.js";
 
 const OrgBody = z.object({
   name: nonEmpty().refine((name) => !name.includes("\0"), "must not contain a NUL character"),
@@ -123,6 +123,7 @@ export function orgsRoutes(app: FastifyInstance, ctx: Ctx): void {
         const callerRole = await requireMember(c, orgId, caller.id);
         if (userId.includes("\0") || !await roleIn(c, orgId, userId)) throw notFound("Member");
         if (callerRole !== "owner") throw forbidden();
+        if (req.method === "DELETE") requireEmptyBody(req.body);
         const role = req.method === "PATCH" ? parse(MemberRole, req.body).role : null;
 
         await lockOrg(c, orgId);

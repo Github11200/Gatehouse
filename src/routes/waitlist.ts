@@ -60,9 +60,9 @@ export function waitlistRoutes(app: FastifyInstance, ctx: Ctx): void {
     const user = await requireUser(ctx, req);
     await tx(ctx.db, async (c) => {
       await waitlistEvent(c, req.params, true);
-      parse(EmptyBody, req.body);
       const removed = await c.query("DELETE FROM waitlist_entries WHERE ticket_type_id = $1 AND user_id = $2", [req.params.ttId, user.id]);
       if (!removed.rowCount) throw notFound("Waitlist entry");
+      parse(EmptyBody, req.body); // Invalid input rolls back the deletion.
     });
     return reply.status(204).send();
   });

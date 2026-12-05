@@ -9,7 +9,7 @@ import { forbidden, notFound } from "../errors.js";
 import { newId, newSecret } from "../ids.js";
 import { parsePage, toPage } from "../pagination.js";
 import { iso } from "../time.js";
-import { parse } from "../validate.js";
+import { parse, requireEmptyBody } from "../validate.js";
 
 const CreateWebhook = z.object({
   url: z.string().refine((url) => !url.includes("\u0000"), "must not contain null characters"),
@@ -76,6 +76,7 @@ export function webhooksRoutes(app: FastifyInstance, ctx: Ctx): void {
     const { orgId, webhookId } = req.params;
     await tx(ctx.db, async (c) => {
       await requireWebhookOwner(c, req.params, user.id);
+      requireEmptyBody(req.body);
       const result = await c.query(
         "UPDATE webhooks SET deleted_at = now() WHERE org_id = $1 AND id = $2 AND deleted_at IS NULL",
         [orgId, webhookId],

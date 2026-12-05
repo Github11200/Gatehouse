@@ -6,11 +6,12 @@ import type { Ctx } from "../context.js";
 import { ApiError } from "../errors.js";
 import { newId, newToken, sha256 } from "../ids.js";
 import { presentUser, type UserRow } from "../present.js";
-import { email, nonEmpty, parse } from "../validate.js";
+import { email, nonEmpty, parse, requireEmptyBody } from "../validate.js";
 
 const password = z.string().min(LIMITS.passwordMin).max(LIMITS.passwordMax);
-const RegisterBody = z.object({ email: email(), password, name: nonEmpty(200) });
-const LoginBody = z.object({ email: z.string().max(320), password: z.string().max(LIMITS.passwordMax) });
+const noNul = (s: string) => !s.includes("\0");
+const RegisterBody = z.object({ email: email(), password, name: nonEmpty(200).refine(noNul) });
+const LoginBody = z.object({ email: z.string().max(320).refine(noNul), password: z.string().max(LIMITS.passwordMax) });
 
 // Failed logins per email, kept in memory: { email_lower -> failure timestamps (ms) }.
 const failures = new Map<string, number[]>();
@@ -31,6 +32,13 @@ function recentFailures(key: string, now: number): number[] {
   if (list.length) failures.set(key, list);
   else failures.delete(key);
   return list;
+}
+
+function checkRateLimit(key: string, now: number): number[] {
+  const recent = recentFailures(key, now);
+  if (recent.length >= LIMITS.loginFailureMax)
+    throw new ApiError("rate_limited", "Too many failed logins; try again later");
+  return recent;
 }
 
 async function issueToken(ctx: Ctx, userId: string): Promise<string> {
@@ -60,18 +68,19 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx): void {
   app.post("/api/auth/login", async (req) => {
     const body = parse(LoginBody, req.body);
     const key = body.email.trim().toLowerCase();
-    const now = Date.now();
-    if (recentFailures(key, now).length >= LIMITS.loginFailureMax)
-      throw new ApiError("rate_limited", "Too many failed logins; try again later");
+    checkRateLimit(key, Date.now());
     const r = await ctx.db.query<UserRow & { password_hash: string }>(
       "SELECT id, email, name, created_at, password_hash FROM users WHERE email_lower = $1",
       [key],
     );
     const row = r.rows[0];
     const ok = await verifyPassword(body.password, row?.password_hash ?? (await DUMMY_HASH));
+    // Other login attempts can finish while this request awaits scrypt.
+    const now = Date.now();
+    const recent = checkRateLimit(key, now);
     if (!row || !ok) {
-      sweepFailures(Date.now());
-      failures.set(key, [...recentFailures(key, Date.now()), Date.now()]);
+      sweepFailures(now);
+      failures.set(key, [...recent, now]);
       throw new ApiError("unauthenticated", "Invalid email or password");
     }
     const token = await issueToken(ctx, row.id);
@@ -80,6 +89,7 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx): void {
 
   app.post("/api/auth/logout", async (req, reply) => {
     const user = await requireUser(ctx, req);
+    requireEmptyBody(req.body);
     await ctx.db.query("UPDATE sessions SET revoked_at = now() WHERE token_hash = $1", [user.token_hash]);
     return reply.status(204).send();
   });

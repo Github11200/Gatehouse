@@ -63,3 +63,4 @@ Launch notes: copilot: `copilot --allow-all-tools -i "<brief>"`. pi needs `-ne` 
 - 11:13 LIMITS (user, 12:05): Codex/GPT session ~60% used, Claude ~30%. New work -> Copilot (`copilot --allow-all-tools -i "<brief>"`). docs moved to copilot; qa (opencode) killed, reruns of test/e2e go to copilot. perf + sec-rules stay on pi sol to finish.
 - 11:14 pushed main to github.com/Github11200/antler-hackathon (public), HEAD e9b65b2. Uncommitted sec-rules/perf/docs edits left out.
 - 11:16 docs done (README, HARNESS, DECISIONS rows; copilot). Someone (sec-rules?) blanked compose credentials -> restored from HEAD (backup in scratchpad), workers told never to edit docker-compose.yml; README corrected.
+- 11:17 sec-rules done (5 security tests, input-hardening fixes across routes; 183/183). Its app.ts log edits rode into 07bf62e; 500s now log route/errName/errCode only. Rule 4 left unticked: compose DB default is deliberate (see DECISIONS).

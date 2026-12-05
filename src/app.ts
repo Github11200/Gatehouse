@@ -61,7 +61,8 @@ export async function buildApp(ctx: Ctx, opts: { logger?: boolean; stream?: Writ
     if (status === 413 || (err as FastifyError).code === "FST_REQ_FILE_TOO_LARGE")
       return reply.status(413).send(errorBody("payload_too_large", "Request or upload too large"));
     if (status >= 400 && status < 500) return reply.status(400).send(errorBody("validation_error", "Invalid request"));
-    req.log.error("unhandled error");
+    // Route template, class and code only: messages can echo client-supplied values.
+    req.log.error({ route: req.routeOptions.url, errName: (err as Error).name, errCode: (err as { code?: string }).code }, "unhandled error");
     return reply.status(500).send(errorBody("internal_error", "Internal server error"));
   });
 

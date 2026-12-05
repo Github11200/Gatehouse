@@ -9,7 +9,7 @@ export function parse<T extends z.ZodType>(schema: T, input: unknown): z.infer<T
   if (input === MALFORMED_JSON) throw invalid("Malformed JSON body");
   // Unknown top-level fields are rejected (spec: unexpected fields -> 4xx; also blocks mass assignment).
   const strict = (schema instanceof z.ZodObject ? schema.strict() : schema) as T;
-  const r = strict.safeParse(input ?? {});
+  const r = strict.safeParse(input === undefined ? {} : input);
   if (!r.success) {
     const issue = r.error.issues[0];
     const path = issue?.path.join(".") || "body";
@@ -17,6 +17,9 @@ export function parse<T extends z.ZodType>(schema: T, input: unknown): z.infer<T
   }
   return r.data;
 }
+
+const EmptyBody = z.strictObject({});
+export const requireEmptyBody = (body: unknown): void => { parse(EmptyBody, body); };
 
 export const str = (max: number = LIMITS.stringMax) => z.string().max(max);
 export const nonEmpty = (max: number = LIMITS.stringMax) => z.string().trim().min(1).max(max);
