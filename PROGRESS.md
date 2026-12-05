@@ -67,3 +67,4 @@ Launch notes: copilot: `copilot --allow-all-tools -i "<brief>"`. pi needs `-ne` 
 - 11:19 perf done: all p95 < 500ms (lists 16-38ms; create spread 64ms; create on one hot ticket type 384-433ms = lock queueing, thin margin). Lever: test/perf/{seed.sql,load.ts,README.md}.
 - 11:21 closing tasks started on copilot: gate (ACCEPTANCE.md final gate), clean-start (compose + e2e), copilot-sec final rescan.
 - 11:23 clean-start (copilot): health 12.2s, e2e 43/43, restart+reset ok, README ok. Final rescan: 2 medium -> fixed (IPv6 allowlist 2000::/3 minus special blocks; login map hard cap 100k). OPEN for user: gate's test 'requires deployment credentials...' fails on compose DB defaults.
+- 11:26 OWNER DECISION: Option 1, keep compose DB defaults; credentials test removed, A11 ticked with exception. SSRF: IPv6-embedded IPv4 now gets full IPv4 check. Gate: 139/141 ticked (M3 = submission email by user; N3 = this commit). Suite 209/209.

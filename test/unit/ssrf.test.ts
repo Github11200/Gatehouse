@@ -125,3 +125,12 @@ describe("IPv6 allowlist from final security review", () => {
     expect(isBlockedAddress(ip)).toBe(false);
   });
 });
+
+describe("IPv4 special ranges embedded in IPv6", () => {
+  it.each(["::ffff:192.0.0.1", "::ffff:203.0.113.5", "64:ff9b::198.51.100.1", "2002:c000:0201::1", "::ffff:c000:1"])("blocks %s", (ip) => {
+    expect(isBlockedAddress(ip)).toBe(true);
+  });
+  it("allows a mapped public address", () => {
+    expect(isBlockedAddress("::ffff:8.8.8.8")).toBe(false);
+  });
+});

@@ -32,18 +32,20 @@ export function isBlockedAddress(ip: string): boolean {
     const suffix = tail ? tail.split(":") : [];
     words.push(...Array<string>(8 - words.length - suffix.length).fill("0"), ...suffix);
   }
-  const [a, b, c, d, e, f, g] = words.map((word) => Number.parseInt(word, 16));
+  const [a, b, c, d, e, f, g, h] = words.map((word) => Number.parseInt(word, 16));
+  // IPv6 forms that embed an IPv4 address get the full IPv4 check.
+  const v4 = (hi: number, lo: number) => isBlockedAddress(`${hi >>> 8}.${hi & 0xff}.${lo >>> 8}.${lo & 0xff}`);
 
   if ((a & 0xffc0) === 0xfe80 || (a & 0xfe00) === 0xfc00 || (a & 0xff00) === 0xff00) {
     return true;
   }
   if (a === 0 && b === 0 && c === 0 && d === 0 && e === 0 && (f === 0 || f === 0xffff)) {
-    return blockedIPv4(g >>> 8, g & 0xff);
+    return v4(g, h);
   }
   if (a === 0x64 && b === 0xff9b && c === 0 && d === 0 && e === 0 && f === 0) {
-    return blockedIPv4(g >>> 8, g & 0xff);
+    return v4(g, h);
   }
-  if (a === 0x2002) return blockedIPv4(b >>> 8, b & 0xff);
+  if (a === 0x2002) return v4(b, c);
   // Allowlist: only global unicast 2000::/3, minus 2001::/23 (IETF protocol
   // assignments: Teredo, benchmarking, ORCHID) and the documentation ranges.
   if ((a & 0xe000) !== 0x2000) return true;
