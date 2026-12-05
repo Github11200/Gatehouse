@@ -34,7 +34,8 @@ export async function loadItems(c: Client, orderIds: string[]): Promise<Map<stri
   const out = new Map<string, OrderItemRow[]>(orderIds.map((id) => [id, []]));
   if (orderIds.length === 0) return out;
   const r = await c.query<OrderItemRow & { order_id: string }>(
-    "SELECT order_id, ticket_type_id, quantity, unit_price_cents FROM order_items WHERE order_id = ANY($1) ORDER BY ticket_type_id",
+    `SELECT order_id, ticket_type_id, quantity, unit_price_cents, unit_discount_cents, unit_fee_cents, unit_tax_cents
+       FROM order_items WHERE order_id = ANY($1) ORDER BY ticket_type_id`,
     [orderIds],
   );
   for (const row of r.rows) out.get(row.order_id)?.push(row);
@@ -92,22 +93,25 @@ export async function issueTickets(
   items: OrderItemRow[],
   holder: { email: string; name: string },
 ): Promise<TicketRow[]> {
-  const ids: string[] = [], types: string[] = [], codes: string[] = [], prices: number[] = [];
+  const ids: string[] = [], types: string[] = [], codes: string[] = [], prices: number[] = [], fees: number[] = [], taxes: number[] = [];
   for (const item of items) {
     for (let i = 0; i < item.quantity; i++) {
       ids.push(newId("tkt"));
       types.push(item.ticket_type_id);
       codes.push(newTicketCode());
-      prices.push(item.unit_price_cents);
+      // price_cents on the ticket is the price actually paid: list price minus any promo discount.
+      prices.push(item.unit_price_cents - (item.unit_discount_cents ?? 0));
+      fees.push(item.unit_fee_cents ?? 0);
+      taxes.push(item.unit_tax_cents ?? 0);
     }
   }
   const r = await c.query<TicketRow>(
-    `INSERT INTO tickets (id, order_id, event_id, ticket_type_id, holder_email, holder_name, code, price_cents)
-     SELECT id, $1, $2, tt, $3, $4, code, price
-       FROM unnest($5::text[], $6::text[], $7::text[], $8::bigint[]) WITH ORDINALITY AS x(id, tt, code, price, n)
+    `INSERT INTO tickets (id, order_id, event_id, ticket_type_id, holder_email, holder_name, code, price_cents, fee_cents, tax_cents)
+     SELECT id, $1, $2, tt, $3, $4, code, price, fee, tax
+       FROM unnest($5::text[], $6::text[], $7::text[], $8::bigint[], $9::bigint[], $10::bigint[]) WITH ORDINALITY AS x(id, tt, code, price, fee, tax, n)
       ORDER BY n
      RETURNING *`,
-    [order.id, order.event_id, holder.email, holder.name, ids, types, codes, prices],
+    [order.id, order.event_id, holder.email, holder.name, ids, types, codes, prices, fees, taxes],
   );
   return r.rows;
 }

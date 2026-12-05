@@ -85,6 +85,8 @@ CREATE TABLE IF NOT EXISTS events (
   created_at      timestamptz NOT NULL DEFAULT now(),
   updated_at      timestamptz NOT NULL DEFAULT now()
 );
+-- Addendum B: event-level tax rate in basis points (0..2500), frozen onto orders at creation.
+ALTER TABLE events ADD COLUMN IF NOT EXISTS tax_rate_bps integer NOT NULL DEFAULT 0;
 ALTER TABLE events ADD COLUMN IF NOT EXISTS team_id text;
 DO $$
 BEGIN
@@ -116,6 +118,10 @@ CREATE TABLE IF NOT EXISTS ticket_types (
   sales_end     timestamptz,
   created_at    timestamptz NOT NULL DEFAULT now()
 );
+-- Addendum B: per-ticket service fee (0..100,000,000). Never discounted by promo codes.
+ALTER TABLE ticket_types ADD COLUMN IF NOT EXISTS fee_cents bigint NOT NULL DEFAULT 0;
+-- Addendum B: a seated ticket type draws from a fixed seat list instead of a raw quantity.
+ALTER TABLE ticket_types ADD COLUMN IF NOT EXISTS seated boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS ticket_types_event ON ticket_types(event_id, seq);
 
 CREATE TABLE IF NOT EXISTS orders (
@@ -136,6 +142,13 @@ CREATE INDEX IF NOT EXISTS orders_user ON orders(user_id, seq);
 CREATE INDEX IF NOT EXISTS orders_org ON orders(org_id, seq);
 CREATE INDEX IF NOT EXISTS orders_event ON orders(event_id);
 CREATE INDEX IF NOT EXISTS orders_pending_expiry ON orders(expires_at) WHERE status = 'pending';
+-- Addendum B: order money breakdown, frozen at creation. total_cents stays and equals
+-- subtotal - discount + fees + tax. promo_code_id ties the order to its one redemption.
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS subtotal_cents bigint NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS discount_cents bigint NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS fees_cents     bigint NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS tax_cents      bigint NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS promo_code_id  text;
 
 CREATE TABLE IF NOT EXISTS order_items (
   order_id         text NOT NULL REFERENCES orders(id),
@@ -144,6 +157,11 @@ CREATE TABLE IF NOT EXISTS order_items (
   unit_price_cents bigint NOT NULL,
   PRIMARY KEY (order_id, ticket_type_id)
 );
+-- Addendum B: per-unit money frozen at order creation. unit_price_cents stays the list price;
+-- unit_discount/fee/tax capture the promo discount, service fee and tax for one ticket of this line.
+ALTER TABLE order_items ADD COLUMN IF NOT EXISTS unit_discount_cents bigint NOT NULL DEFAULT 0;
+ALTER TABLE order_items ADD COLUMN IF NOT EXISTS unit_fee_cents bigint NOT NULL DEFAULT 0;
+ALTER TABLE order_items ADD COLUMN IF NOT EXISTS unit_tax_cents bigint NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS order_items_tt ON order_items(ticket_type_id);
 
 -- order_id is NULL for complimentary tickets from CSV import.
@@ -165,6 +183,14 @@ CREATE INDEX IF NOT EXISTS tickets_order ON tickets(order_id);
 CREATE INDEX IF NOT EXISTS tickets_event ON tickets(event_id, seq);
 CREATE INDEX IF NOT EXISTS tickets_tt_status ON tickets(ticket_type_id, status);
 CREATE INDEX IF NOT EXISTS tickets_holder ON tickets(lower(holder_email), seq);
+-- Addendum B: price_cents keeps its meaning (the price paid). fee/tax are frozen alongside.
+-- refunded_cents is the amount paid back for a void ticket (0 while valid).
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS fee_cents      bigint NOT NULL DEFAULT 0;
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS tax_cents      bigint NOT NULL DEFAULT 0;
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS refunded_cents bigint NOT NULL DEFAULT 0;
+-- seat is the seat label for a seated ticket type, NULL for unseated. transfer_count caps at 3.
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS seat           text;
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS transfer_count integer NOT NULL DEFAULT 0;
 
 -- scope is 'order' or 'refund'. A row with status_code NULL is in flight.
 CREATE TABLE IF NOT EXISTS idempotency_keys (
@@ -187,6 +213,58 @@ CREATE TABLE IF NOT EXISTS waitlist_entries (
   UNIQUE (ticket_type_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS waitlist_tt ON waitlist_entries(ticket_type_id, seq);
+
+-- Addendum B: reserved seats. The seat row is the lock point for seat concurrency:
+-- a buyer locks it FOR UPDATE, so a seat is never held or sold twice. order_id/ticket_id
+-- point at whatever currently holds (pending order) or owns (issued ticket) the seat.
+CREATE TABLE IF NOT EXISTS seats (
+  id             text PRIMARY KEY,
+  seq            bigserial UNIQUE,
+  ticket_type_id text NOT NULL REFERENCES ticket_types(id),
+  label          text NOT NULL,
+  label_lower    text NOT NULL,
+  status         text NOT NULL DEFAULT 'available' CHECK (status IN ('available', 'held', 'sold')),
+  order_id       text REFERENCES orders(id),
+  ticket_id      text REFERENCES tickets(id),
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (ticket_type_id, label_lower)
+);
+CREATE INDEX IF NOT EXISTS seats_tt ON seats(ticket_type_id, seq);
+CREATE INDEX IF NOT EXISTS seats_order ON seats(order_id);
+
+-- Addendum B: promo codes, unique per event. code is stored upper case; ticket_type_ids
+-- empty means every ticket type. redemptions is derived from promo_redemptions.
+CREATE TABLE IF NOT EXISTS promo_codes (
+  id              text PRIMARY KEY,
+  seq             bigserial UNIQUE,
+  event_id        text NOT NULL REFERENCES events(id),
+  code            text NOT NULL,
+  discount_type   text NOT NULL CHECK (discount_type IN ('percent', 'amount')),
+  discount_value  bigint NOT NULL,
+  max_redemptions integer,
+  ticket_type_ids text[] NOT NULL DEFAULT '{}',
+  starts_at       timestamptz,
+  ends_at         timestamptz,
+  active          boolean NOT NULL DEFAULT true,
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (event_id, code)
+);
+CREATE INDEX IF NOT EXISTS promo_codes_event ON promo_codes(event_id, seq);
+
+-- One row per order that used a code. `released` flips true when the order expires or is
+-- cancelled before payment, freeing the redemption; refunds never release it. The partial
+-- unique index enforces "a user redeems a given code at most once" at the database level.
+CREATE TABLE IF NOT EXISTS promo_redemptions (
+  id            text PRIMARY KEY,
+  seq           bigserial UNIQUE,
+  promo_code_id text NOT NULL REFERENCES promo_codes(id),
+  user_id       text NOT NULL REFERENCES users(id),
+  order_id      text NOT NULL REFERENCES orders(id),
+  released      boolean NOT NULL DEFAULT false,
+  created_at    timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS promo_redemptions_once ON promo_redemptions(promo_code_id, user_id) WHERE NOT released;
+CREATE INDEX IF NOT EXISTS promo_redemptions_code ON promo_redemptions(promo_code_id) WHERE NOT released;
 
 -- Append-only. Nothing updates or deletes a ledger row.
 CREATE TABLE IF NOT EXISTS ledger_entries (
@@ -221,6 +299,9 @@ CREATE TABLE IF NOT EXISTS webhooks (
 );
 -- The creator remains identifiable even after leaving the organization.
 ALTER TABLE webhooks ADD COLUMN IF NOT EXISTS lead_user_id text REFERENCES users(id);
+-- Owner-created org-wide webhooks (lead_user_id IS NULL) are tied to their creator so they
+-- can be soft-deleted when that owner is removed or demoted to staff.
+ALTER TABLE webhooks ADD COLUMN IF NOT EXISTS created_by text REFERENCES users(id);
 CREATE INDEX IF NOT EXISTS webhooks_org ON webhooks(org_id, seq);
 
 -- One logical event per triggering action; body is the exact JSON delivered.
@@ -254,3 +335,11 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
   created_at  timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS webhook_deliveries_hook ON webhook_deliveries(webhook_id, seq);
+
+-- Durable, cross-process login-failure throttling. One row per failed login attempt.
+-- Rows older than loginFailureWindowSeconds are pruned opportunistically by the login path.
+CREATE TABLE IF NOT EXISTS login_failures (
+  email_lower text NOT NULL,
+  failed_at   timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS login_failures_email_time ON login_failures(email_lower, failed_at);

@@ -51,7 +51,8 @@ export function cancelRoutes(app: FastifyInstance, ctx: Ctx): void {
       const paid = orders.filter((order) => order.status === "paid" || order.status === "partially_refunded");
       const items = await loadItems(c, paid.map((order) => order.id));
       for (const order of paid) {
-        await refundTickets(c, order, items.get(order.id)!, byOrder.get(order.id) ?? [], "refunded");
+        // Cancelling an event refunds everything paid, fees included.
+        await refundTickets(c, order, items.get(order.id)!, byOrder.get(order.id) ?? [], "refunded", true);
       }
       const pending = orders.filter((order) => order.status === "pending");
       for (const order of pending) assertTransition(order.status, "cancelled");

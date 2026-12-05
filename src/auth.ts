@@ -8,8 +8,30 @@ import { ApiError, forbidden, notFound } from "./errors.js";
 import { sha256 } from "./ids.js";
 import type { UserRow } from "./present.js";
 
-const scrypt = promisify(scryptCb) as (pw: string, salt: Buffer, len: number, opts: object) => Promise<Buffer>;
+const scryptRaw = promisify(scryptCb) as (pw: string, salt: Buffer, len: number, opts: object) => Promise<Buffer>;
 const SCRYPT = { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+
+// Cap concurrent scrypt work so unauthenticated register/login floods cannot pin the CPU.
+// scrypt runs on libuv's threadpool; queueing here keeps that pool from being swamped.
+const SCRYPT_MAX_CONCURRENCY = 16;
+let scryptActive = 0;
+const scryptWaiters: Array<() => void> = [];
+
+async function scrypt(pw: string, salt: Buffer, len: number, opts: object): Promise<Buffer> {
+  if (scryptActive >= SCRYPT_MAX_CONCURRENCY) {
+    await new Promise<void>((resolve) => scryptWaiters.push(resolve));
+    // Woken by a finishing call that handed its slot over; scryptActive already counts us.
+  } else {
+    scryptActive++;
+  }
+  try {
+    return await scryptRaw(pw, salt, len, opts);
+  } finally {
+    const next = scryptWaiters.shift();
+    if (next) next(); // Hand our slot to the next waiter without releasing it.
+    else scryptActive--;
+  }
+}
 
 export async function hashPassword(pw: string): Promise<string> {
   const salt = randomBytes(16);

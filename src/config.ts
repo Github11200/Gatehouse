@@ -16,12 +16,26 @@ export const LIMITS = {
   idempotencyTtlSeconds: 24 * 60 * 60,
   csvMaxBytes: 1_048_576,
   csvMaxRows: 1000,
+  csvEmailMax: 320,
+  csvNameMax: 200,
+  imageMaxDimension: 30_000,
   coverMaxBytes: 5_242_880,
   jsonBodyMaxBytes: 1_048_576,
   stringMax: 10_000,
   webhookTimeoutMs: 5000,
   webhookMaxAttempts: 5,
   teamMaxDepth: 5,
+  // Addendum B — promo codes, fees/tax, reserved seats, transfers.
+  promoCodeMin: 4,
+  promoCodeMax: 32,
+  promoCodePattern: /^[A-Za-z0-9-]{4,32}$/,
+  discountPercentMin: 1,
+  discountPercentMax: 100,
+  feeCentsMax: 100_000_000,
+  taxRateBpsMax: 2_500,
+  seatsMax: 5_000,
+  seatLabelPattern: /^[A-Za-z0-9-]{1,10}$/,
+  transferMax: 3,
 } as const;
 
 export const CARDS = {
@@ -41,6 +55,7 @@ export const WEBHOOK_EVENT_TYPES = [
   "ticket.checked_in",
   "waitlist.promoted",
   "event.cancelled",
+  "ticket.transferred",
 ] as const;
 export type WebhookEventType = (typeof WEBHOOK_EVENT_TYPES)[number];
 
@@ -66,6 +81,9 @@ function intEnv(env: NodeJS.ProcessEnv, name: string, fallback: number): number 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const databaseUrl = env.DATABASE_URL;
   if (!databaseUrl) throw new Error("DATABASE_URL is required");
+  if (env.CURSOR_SECRET !== undefined && env.CURSOR_SECRET.length < 16) {
+    console.warn("CURSOR_SECRET is set but shorter than 16 characters; use a longer secret in production");
+  }
   return {
     port: intEnv(env, "PORT", 8080),
     databaseUrl,

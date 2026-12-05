@@ -3,7 +3,7 @@ import { requireMember, requireUser } from "../auth.js";
 import { LIMITS } from "../config.js";
 import type { Ctx } from "../context.js";
 import { tx } from "../db/pool.js";
-import { sniffImage } from "../domain/image.js";
+import { sniffImage, imageDimensions } from "../domain/image.js";
 import { canCoverTeam, loadTeamAccess, lockTeamAccess, withTeamRead } from "../domain/teams.js";
 import { ApiError, invalid, notFound } from "../errors.js";
 import { presentEvent, type EventRow } from "../present.js";
@@ -43,6 +43,10 @@ export function coversRoutes(app: FastifyInstance, ctx: Ctx): void {
     const data = await readUpload(req, LIMITS.coverMaxBytes);
     const mime = sniffImage(data);
     if (!mime) throw new ApiError("unsupported_media_type");
+    const dims = imageDimensions(data);
+    if (dims && (dims.width > LIMITS.imageMaxDimension || dims.height > LIMITS.imageMaxDimension)) {
+      throw invalid("Image dimensions exceed the maximum allowed");
+    }
 
     return tx(ctx.db, async (c) => {
       await lockTeamAccess(c, orgId);

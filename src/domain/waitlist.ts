@@ -10,11 +10,15 @@ export async function promoteWaitlist(ctx: Ctx, c: Client, ticketTypeIds: string
   const remaining = await remainingByType(c, ticketTypeIds);
   for (const [ticketTypeId, units] of remaining) {
     if (units <= 0) continue;
-    const { rows: [type] } = await c.query<{ event_id: string; org_id: string; price_cents: number }>(
-      `SELECT tt.event_id, e.org_id, tt.price_cents FROM ticket_types tt JOIN events e ON e.id = tt.event_id
+    const { rows: [type] } = await c.query<{ event_id: string; org_id: string; price_cents: number; sales_closed: boolean }>(
+      `SELECT tt.event_id, e.org_id, tt.price_cents,
+              (e.starts_at <= now() OR (tt.sales_end IS NOT NULL AND tt.sales_end <= now())) AS sales_closed
+         FROM ticket_types tt JOIN events e ON e.id = tt.event_id
         WHERE tt.id = $1 AND e.status = 'published'`, [ticketTypeId],
     );
     if (!type) continue;
+    // Sales closed (event started or past the ticket type sales_end): leave released inventory as-is.
+    if (type.sales_closed) continue;
     const free = type.price_cents === 0;
     const items: OrderItemRow[] = [{ ticket_type_id: ticketTypeId, quantity: 1, unit_price_cents: type.price_cents }];
     const { rows: waiters } = await c.query<{ entry_id: string; user_id: string; email: string; name: string }>(

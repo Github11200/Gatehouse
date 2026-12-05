@@ -77,6 +77,15 @@ async function send(ctx: Ctx, job: Job, signal: AbortSignal): Promise<number | n
     },
   };
   const request = url.protocol === "https:" ? httpsRequest : httpRequest;
+  // Re-verify the webhook is still not deleted as close as possible to the send,
+  // closing the gap between the active check and the outbound POST.
+  signal.throwIfAborted();
+  const stillActive = await ctx.db.query(
+    "SELECT 1 FROM webhooks WHERE id = $1 AND deleted_at IS NULL",
+    [job.webhook_id],
+  );
+  if (!stillActive.rowCount) return undefined;
+  signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const req = request(url, options, (res) => {
       resolve(res.statusCode ?? null);

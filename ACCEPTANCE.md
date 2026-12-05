@@ -238,3 +238,125 @@ Ambiguities resolved (simplest reading; copy into `DECISIONS.md`):
 - [x] 6. Attendee search treats `%` and `_` literally; SQL binds user input. Evidence: `paginates literal case-insensitive name and email matches for staff`; `rg -n '\$\{' src` review found only fixed SQL fragments or internal column choices interpolated, not request values.
 - [x] 7. CSV export neutralizes formulas, cover types come from PNG/JPEG bytes, and CSV over 1 MiB or 1,000 rows and covers over 5 MiB return 413. Evidence: `exports 10,000 tickets in every status, escapes spreadsheet formulas and omits codes`; `rejects bad CSV and enforces upload byte and data-row limits`; `serves only published covers and allows staff to upload and replace byte-sniffed images`; `accepts exactly 5 MiB and rejects larger files with 413`.
 - [x] 8. Malformed JSON, wrong types and huge strings return 4xx, not 500. Evidence: `rejects malformed bodies on every write route and invalid inputs on routes without bodies`; `rejects missing multipart files, malformed uploads and non-image bytes`.
+
+---
+
+## ADDENDUM B — Promo codes, fees/tax, reserved seats, transfers
+
+Source: Addendum B (`Promo codes, transfers, seats and fees`). Owner: spec-guard. Same format, body and precedence as above (401 → 404 → 403 → 400 → 409, cross-tenant always 404). New organizer routes obey Addendum A team coverage: staff in teams may use them only for events they cover. New error codes: 400 `invalid_promo_code`; 409 `promo_code_taken`, `promo_code_exhausted`, `promo_code_already_used`, `max_redemptions_below_used`, `seat_unavailable`, `transfer_closed`, `transfer_limit_reached`.
+
+### Promo codes
+- [ ] PB1 — `POST /api/orgs/{orgId}/events/{eventId}/promo-codes` owner/staff valid body → 201 `{promo_code}` with `id`, `redemptions` (0), `created_at`; non-member/foreign event → 404 `not_found`; staff without event coverage → 404 `not_found`.
+- [ ] PB2 — `GET /api/orgs/{orgId}/events/{eventId}/promo-codes` owner/staff → 200 paginated list (oldest first, default 50, max 100).
+- [ ] PB3 — `PATCH /api/orgs/{orgId}/events/{eventId}/promo-codes/{promoId}` any of `max_redemptions`/`ends_at`/`active` → 200 `{promo_code}`.
+- [ ] PB4 — `POST .../promo-codes` `code` 4–32 chars letters/digits/hyphens, matched case-insensitively, returned upper case; bad charset or length → 400 `validation_error`.
+- [ ] PB5 — `POST .../promo-codes` `code` duplicate within the event (case-insensitive) → 409 `promo_code_taken`.
+- [ ] PB6 — `POST .../promo-codes` missing/invalid `discount_type` (not `percent`/`amount`), or `discount_value` outside 1–100 for `percent` or below 1 for `amount` → 400 `validation_error`.
+- [ ] PB7 — `POST .../promo-codes` `ticket_type_ids` naming another event's ticket type → 400; omitted/empty means all ticket types of the event.
+- [ ] PB8 — `POST .../promo-codes` `ends_at` not after `starts_at` → 400 `validation_error`; `max_redemptions` below 1 → 400.
+- [ ] PB9 — `PATCH .../promo-codes/{promoId}` any field other than `max_redemptions`/`ends_at`/`active` (e.g. `code`, `discount_value`) → 400.
+- [ ] PB10 — `PATCH .../promo-codes/{promoId}` lowering `max_redemptions` below current `redemptions` → 409 `max_redemptions_below_used`.
+- [ ] PB11 — no delete route for promo codes; deactivation is `PATCH active:false`, and an inactive code is unusable.
+- [ ] PB12 — `POST /api/events/{eventId}/orders` `promo_code` that does not exist for this event → 400 `invalid_promo_code`.
+- [ ] PB13 — `POST .../orders` `promo_code` that is inactive → 400 `invalid_promo_code` (identical message to PB12/PB14/PB15).
+- [ ] PB14 — `POST .../orders` `promo_code` outside its `starts_at`/`ends_at` window → 400 `invalid_promo_code` (identical message).
+- [ ] PB15 — `POST .../orders` `promo_code` that applies to no ticket type in the order → 400 `invalid_promo_code` (identical message).
+- [ ] PB16 — `POST .../orders` `promo_code` that has reached `max_redemptions` → 409 `promo_code_exhausted`.
+- [ ] PB17 — `POST .../orders` same user, same code, when their first order is `pending` or was paid → 409 `promo_code_already_used` (one redemption per user per code).
+- [ ] PB18 — each order with a code counts as exactly one redemption regardless of ticket count, counted from order creation.
+- [ ] PB19 — order with a code expires or is cancelled before payment → redemption released (`redemptions` −1, user may use the code again).
+- [ ] PB20 — refund of a paid order with a code → redemption NOT released.
+- [ ] PB21 — `POST .../orders` same `Idempotency-Key` with a different `promo_code`, or with a code where the original had none → 409 `idempotency_conflict`; a true replay returns the original response and does not re-count the redemption.
+- [ ] PB22 — waitlist promotions never apply a promo code.
+
+### Fees & tax
+- [ ] FT1 — ticket type `fee_cents` integer 0–100,000,000, defaults 0, settable on create and `PATCH`; out of range/non-int → 400 `validation_error`.
+- [ ] FT2 — event `tax_rate_bps` integer 0–2,500, defaults 0, settable on create and `PATCH`; out of range/non-int → 400 `validation_error`.
+- [ ] FT3 — each ticket stores `price_paid_cents`, `fee_cents`, `tax_cents` fixed at order creation; they never change afterwards.
+- [ ] FT4 — `price_paid_cents` = ticket type `price_cents` minus promo discount (eligible types only).
+- [ ] FT5 — `tax_cents` = `(price_paid_cents + fee_cents) × tax_rate_bps / 10000`, rounded to nearest cent with halves rounded up.
+- [ ] FT6 — promo discount per ticket = `floor(price_cents × discount_value / 100)` for `percent`, `min(discount_value, price_cents)` for `amount`, applied only to eligible ticket types.
+- [ ] FT7 — promo codes never discount `fee_cents`.
+- [ ] FT8 — order response returns `subtotal_cents`, `discount_cents`, `fees_cents`, `tax_cents`, `total_cents`, each summed over the order's tickets, with `total_cents = subtotal_cents − discount_cents + fees_cents + tax_cents`.
+- [ ] FT9 — an order is free (immediate `paid`, no ledger entry) only when `total_cents` is 0; a ticket with price 0 but a nonzero fee is not free and must be paid.
+- [ ] FT10 — changing a ticket type's price or fee, or an event's tax rate, never changes orders that already exist.
+- [ ] FT11 — public ticket type responses include `fee_cents`; public event responses include `tax_rate_bps`.
+- [ ] FT12 — tickets issued by CSV import have `price_paid_cents`, `fee_cents`, `tax_cents` all 0.
+- [ ] FT13 — a refund returns `price_paid_cents + tax_cents` per ticket; fees are not refunded.
+- [ ] FT14 — cancelling an event refunds `price_paid_cents + fee_cents + tax_cents` per ticket (fees included).
+- [ ] FT15 — each void ticket records `refunded_cents`; a refund's `amount_cents` is the sum of its tickets' `refunded_cents`.
+- [ ] FT16 — a `payment` ledger entry equals the order's `total_cents`.
+- [ ] FT17 — `GET .../ledger` `summary` gains `fees_cents` and `tax_cents`: fees and tax charged and not refunded.
+- [ ] FT18 — ledger `gross_cents` = total of every order ever paid; `refunded_cents` = sum of `refunded_cents` over every void ticket; `net_cents = gross_cents − refunded_cents`.
+
+### Reserved seats
+- [ ] RS1 — `POST .../ticket-types` with `seats` (1–5,000 labels) → 201 `seated:true`, `quantity` = seat count, `remaining` = available seats.
+- [ ] RS2 — seat labels 1–10 chars letters/digits/hyphens, unique within the ticket type, matched case-insensitively, returned as created; bad/duplicate label → 400 `validation_error`.
+- [ ] RS3 — `POST .../ticket-types` sending both `seats` and `quantity`, or neither → 400.
+- [ ] RS4 — `PATCH .../ticket-types/{ttId}` with `seats` or `quantity` on a seated type → 400 (seats are immutable after create).
+- [ ] RS5 — ticket type responses include `seated` (`true`/`false`); unseated types report `seated:false`.
+- [ ] RS6 — `GET /api/events/{eventId}/ticket-types/{ttId}/seats` anyone, published event → 200 paginated `{label,status}` in creation order; draft/unknown event → 404 `not_found`.
+- [ ] RS7 — seat `status` is `available`/`held`/`sold`; seats freed by refund/expiry/cancellation become `available` again unless the waitlist takes them first.
+- [ ] RS8 — order line for a seated type sends `seats: [...]` instead of `quantity`; its quantity is the number of seats.
+- [ ] RS9 — order line sending `quantity` for a seated type, `seats` for an unseated type, an unknown label, or the same seat twice in one order → 400 `validation_error`.
+- [ ] RS10 — order where any requested seat is not available → nothing held, 409 `seat_unavailable`.
+- [ ] RS11 — `max_per_order` counts seats.
+- [ ] RS12 — idempotency: the order of seats within a line does not make the body different.
+- [ ] RS13 — each ticket of a seated type has a `seat` label; tickets of unseated types have `seat: null`.
+- [ ] RS14 — concurrent orders for overlapping seats → each seat goes to at most one order, no seat held or sold twice, every request gets a normal response (never 500 or timeout).
+- [ ] RS15 — waitlist: a freed seat goes to the first person in line as a `pending` order for that seat.
+- [ ] RS16 — CSV import rows for a seated ticket type are invalid and reported in `errors`, nothing created for them.
+- [ ] RS17 — a transferred ticket keeps its seat.
+- [ ] RS18 — check-in, attendee lists and CSV exports show each ticket's `seat`; the CSV export gains a `seat` column after `ticket_type`.
+
+### Transfers
+- [ ] TR1 — `POST /api/tickets/{ticketId}/transfer` by current holder `{to_email}` → 200 `{ticket}` with `holder_email=to_email`, a new `code`, `transfer_count` +1, keeping `id`, order, seat and all cost fields.
+- [ ] TR2 — `GET /api/tickets/{ticketId}` by current holder → 200 `{ticket}`.
+- [ ] TR3 — transfer or `GET /api/tickets/{ticketId}` by anyone who is not the current holder (holder_email matched case-insensitively), including the original buyer after the ticket is passed on → 404 `not_found`.
+- [ ] TR4 — transfer of a void ticket → 409 `ticket_void`; of a checked-in ticket → 409 `ticket_checked_in` (only a `valid` ticket transfers).
+- [ ] TR5 — transfer when the event is not published or has already started → 409 `transfer_closed`.
+- [ ] TR6 — transfer with `to_email` not a valid email, or equal to the current holder's email → 400 (recipient needs no account).
+- [ ] TR7 — a 4th transfer of a ticket → 409 `transfer_limit_reached` (at most 3 transfers).
+- [ ] TR8 — after a transfer the old `code` stops working at once; check-in with the old code → 404 `not_found`.
+- [ ] TR9 — the new holder sees the ticket in `GET /api/me/tickets`; the previous holder no longer does.
+- [ ] TR10 — a transfer fires a `ticket.transferred` webhook whose `data` holds the ticket without its `code`, plus `from_email` and `to_email`.
+- [ ] TR11 — after a transfer only the new holder and the org's owners/staff may see the new `code`.
+- [ ] TR12 — `GET /api/orders/{orderId}` and `GET /api/me/orders` still show the buyer every ticket of their order but omit `code` for tickets now held by someone else, while still showing `holder_email`.
+- [ ] TR13 — attendee lists and CSV exports show the current holder.
+- [ ] TR14 — race transfer vs check-in with the old code → exactly one wins: either checked in and transfer → 409 `ticket_checked_in`, or transferred and check-in → 404.
+- [ ] TR15 — race transfer vs refund → exactly one wins: either void and transfer → 409 `ticket_void`, or transferred and then refunded.
+- [ ] TR16 — race two transfers of the same ticket → exactly one succeeds (200), the other → 404 (caller is no longer the holder).
+- [ ] TR17 — a refund of a transferred ticket still goes to the order's buyer; the ticket becomes `void` for its new holder.
+
+## SECURITY & CORRECTNESS INVARIANTS
+
+Each line restates an invariant from the hackathon security/correctness block. The parenthetical names the existing test that covers it, or marks it a gap. Precedence and cross-tenant rule as above.
+
+- [ ] SEC1 — cross-tenant access is always 404, never 403. (covered: `test/orgs.test.ts` — `applies 401, 404, 403 and 400 in order without crossing org boundaries`; `test/security.test.ts`)
+- [ ] SEC2 — error precedence is 401 → 404 → 403 → 400 → 409. (covered: `test/orgs.test.ts` — `applies 401, 404, 403 and 400 in order without crossing org boundaries`; `test/refunds.test.ts`, `test/cancel.test.ts`)
+- [ ] SEC3 — IDs are opaque/unguessable and ticket codes carry ≥128 bits of randomness. (covered: `test/security.test.ts` — `issues distinct opaque IDs and ticket codes with at least 128 bits of random-byte capacity`)
+- [ ] SEC4 — passwords stored only with bcrypt/scrypt/argon2, never plaintext. (covered: `test/security.test.ts` — `stores scrypt hashes, enforces password bounds, expires sessions and resets the login window`)
+- [ ] SEC5 — login failure message is identical whether the email exists or not. (covered: `test/auth.test.ts` — `login failure message is identical for unknown and known emails`)
+- [ ] SEC6 — more than 10 failed logins for one email in 60s → 429 even with the right password. (covered: `test/auth.test.ts` — `rate limits after 10 failures even with the right password`)
+- [ ] SEC7 — tokens expire after 24h. (covered: `test/security.test.ts` — `stores scrypt hashes, enforces password bounds, expires sessions and resets the login window`)
+- [ ] SEC8 — logout revokes tokens. (covered: `test/auth.test.ts` — `registers, reads /me, logs out`)
+- [ ] SEC9 — never store or log full card numbers; only `card_last4`. (covered: `test/security.test.ts` — `keeps passwords, tokens, webhook secrets and full cards out of logs and stores only card_last4`)
+- [ ] SEC10 — never log passwords, tokens or webhook secrets. (covered: `test/security.test.ts` — `keeps passwords, tokens, webhook secrets and full cards out of logs and stores only card_last4`)
+- [ ] SEC11 — webhooks block SSRF at registration and at delivery (DNS rebinding). (covered: `test/webhooks.test.ts` — `rejects private IPs and hostnames without an exact allow-list match`, `rechecks target policy at delivery and records no response for a blocked target`; `test/unit/ssrf.test.ts`)
+- [ ] SEC12 — webhooks allow only exact case-insensitive `WEBHOOK_ALLOWED_HOSTS` hosts. (covered: `test/webhooks.test.ts` — `matches exactly, ignoring case and IPv6 brackets`)
+- [ ] SEC13 — webhooks never follow redirects. (covered: `test/webhooks.test.ts` — `records a redirect as failure and only retries the original URL`)
+- [ ] SEC14 — webhook delivery has a 5s timeout. (covered: `test/webhooks.test.ts` — `dispatches asynchronously, aborts after five seconds and stops after five attempts for one event`)
+- [ ] SEC15 — webhooks retry up to 5 attempts with exponential backoff. (covered: `test/webhooks.test.ts` — `dispatches asynchronously, aborts after five seconds and stops after five attempts for one event`, `signs exact UTF-8 bytes and records exponential retries in the paginated history`)
+- [ ] SEC16 — webhooks deliver exactly once (one logical delivery per subscribed webhook, across restart). (covered: `test/webhooks.test.ts` — `recovers a persisted lease only after expiry and delivers once with two dispatchers`)
+- [ ] SEC17 — webhooks sign HMAC-SHA256 of timestamp + '.' + raw body. (covered: `test/webhooks.test.ts` — `signs exact UTF-8 bytes and records exponential retries in the paginated history`)
+- [ ] SEC18 — webhooks never send ticket codes. (covered: `test/webhooks.test.ts`; `test/checkin.test.ts` — `allows only one of ten staff scans and emits one webhook without the code`)
+- [ ] SEC19 — attendee search matches `%` and `_` literally via parameterised queries. (covered: `test/attendees.test.ts` — `paginates literal case-insensitive name and email matches for staff`; `test/security.test.ts`)
+- [ ] SEC20 — CSV export is formula-injection safe. (covered: `test/attendees.test.ts` — `exports 10,000 tickets in every status, escapes spreadsheet formulas and omits codes`; `test/regressions/b7-csv-formula.test.ts`; `test/unit/csv.test.ts`)
+- [ ] SEC21 — cover images validated by file contents, not filename. (covered: `test/covers.test.ts` — `serves only published covers and allows staff to upload and replace byte-sniffed images`; `test/unit/image.test.ts`; `test/regressions/b8-image-structure.test.ts`)
+- [ ] SEC22 — CSV over 1MB or 1000 rows and covers over 5MB return 413. (covered: `test/attendees.test.ts` — `rejects bad CSV and enforces upload byte and data-row limits`; `test/covers.test.ts` — `accepts exactly 5 MiB and rejects larger files with 413`)
+- [ ] SEC23 — malformed input returns 4xx, never 500. (covered: `test/security.test.ts` — `rejects malformed bodies on every write route and invalid inputs on routes without bodies`; `test/fuzz.test.ts`)
+- [ ] SEC24 — Addendum B: promo redemptions and seat holds never exceed their limits under concurrency. (GAP — no test yet)
+- [ ] SEC25 — Addendum B: a user never redeems a code twice, even when concurrent orders arrive. (GAP — no test yet)
+- [ ] SEC26 — Addendum B: a seat is never held or sold twice. (GAP — no test yet)
+- [ ] SEC27 — Addendum B: transfer races have exactly one winner; the loser fails as if the winner already happened. (GAP — no test yet)
+- [ ] SEC28 — Addendum B: after a transfer only the new holder and org owners/staff can see the new code. (GAP — no test yet)

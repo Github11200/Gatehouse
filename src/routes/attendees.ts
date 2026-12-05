@@ -120,7 +120,9 @@ export function attendeesRoutes(app: FastifyInstance, ctx: Ctx): void {
         const typeId = typeIds.get(type);
         let reason: string;
         if (cells.length !== 3) reason = "Expected 3 columns";
+        else if (address.length > LIMITS.csvEmailMax) reason = "Email too long";
         else if (!parsedEmail.success) reason = "Invalid email";
+        else if (name.length > LIMITS.csvNameMax) reason = "Name too long";
         else if (!name.trim() || name.includes("\0")) reason = "Invalid name";
         else if (!typeId) reason = "Unknown ticket type";
         else {

@@ -19,6 +19,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    # Production: bind loopback (set HOST to 127.0.0.1) behind a TLS proxy, and
+    # set a unique POSTGRES_PASSWORD instead of relying on the local default.
     ports:
       - "8080:8080"
     environment:

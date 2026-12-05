@@ -55,9 +55,9 @@ export function webhooksRoutes(app: FastifyInstance, ctx: Ctx): void {
       const current = await loadTeamAccess(c, orgId, user.id);
       if (current.role !== "owner" && current.leadTeamIds.length === 0) throw forbidden();
       const result = await c.query<WebhookRow>(
-        `INSERT INTO webhooks (id, org_id, url, events, secret, lead_user_id) VALUES ($1, $2, $3, $4, $5, $6)
+        `INSERT INTO webhooks (id, org_id, url, events, secret, lead_user_id, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7)
          RETURNING id, url, events, created_at, seq`,
-        [newId("wh"), orgId, body.url, [...new Set(body.events)], secret, current.role === "owner" ? null : user.id],
+        [newId("wh"), orgId, body.url, [...new Set(body.events)], secret, current.role === "owner" ? null : user.id, user.id],
       );
       return result.rows[0]!;
     });

@@ -141,6 +141,18 @@ export function orgsRoutes(app: FastifyInstance, ctx: Ctx): void {
         }
         if (currentCallerRole !== "owner") throw forbidden();
 
+        // When an owner loses org-wide authority (removed, or demoted to staff), stop their
+        // owner-created org-wide webhooks (lead_user_id IS NULL) from receiving all org events.
+        // Scope strictly to this org; leave still-present owners' deliveries untouched.
+        const losesOwnerScope = targetRole === "owner" && (role === null || role !== "owner");
+        if (losesOwnerScope) {
+          await c.query(
+            `UPDATE webhooks SET deleted_at = now()
+              WHERE org_id = $1 AND lead_user_id IS NULL AND created_by = $2 AND deleted_at IS NULL`,
+            [orgId, userId],
+          );
+        }
+
         if (role === null) {
           await c.query("DELETE FROM memberships WHERE org_id = $1 AND user_id = $2", [orgId, userId]);
           return null;

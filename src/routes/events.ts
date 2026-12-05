@@ -22,12 +22,14 @@ const EventBody = z.object({
   timezone: str().refine(isValidZone, "must be an IANA time zone"),
   starts_at_local: localTime,
   ends_at_local: localTime,
+  tax_rate_bps: int(0, LIMITS.taxRateBpsMax).optional(),
   team_id: z.string().min(1).refine(noNul).nullable().optional(),
 }).strict();
 const timestamp = utcTimestamp().pipe(z.iso.datetime({ offset: true })).transform((s) => new Date(s));
 const TicketBody = z.object({
   name: nonEmpty().refine(noNul),
   price_cents: int(0, LIMITS.priceMax),
+  fee_cents: int(0, LIMITS.feeCentsMax).optional(),
   quantity: int(1, LIMITS.quantityMax),
   max_per_order: int(1, LIMITS.maxPerOrderMax).optional(),
   sales_start: timestamp.optional(),
@@ -104,9 +106,9 @@ export function eventsRoutes(app: FastifyInstance, ctx: Ctx): void {
       if (!canCoverTeam(access, teamId)) throw forbidden();
       const fields = eventFields(body);
       const r = await c.query<EventRow>(
-        `INSERT INTO events (id, org_id, title, description, timezone, starts_at_local, ends_at_local, starts_at, ends_at, team_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
-        [newId("evt"), orgId, ...fields, teamId],
+        `INSERT INTO events (id, org_id, title, description, timezone, starts_at_local, ends_at_local, starts_at, ends_at, team_id, tax_rate_bps)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *`,
+        [newId("evt"), orgId, ...fields, teamId, body.tax_rate_bps ?? 0],
       );
       return presentEvent(r.rows[0]!);
     });
@@ -156,8 +158,9 @@ export function eventsRoutes(app: FastifyInstance, ctx: Ctx): void {
       if (Object.keys(patch).length === 0) return { event: presentEvent(event) };
       const r = await c.query<EventRow>(
         `UPDATE events SET title = $2, description = $3, timezone = $4, starts_at_local = $5, ends_at_local = $6,
-         starts_at = $7, ends_at = $8, team_id = $9, updated_at = now() WHERE id = $1 RETURNING *`,
-        [event.id, ...fields, patch.team_id === undefined ? event.team_id : patch.team_id],
+         starts_at = $7, ends_at = $8, team_id = $9, tax_rate_bps = $10, updated_at = now() WHERE id = $1 RETURNING *`,
+        [event.id, ...fields, patch.team_id === undefined ? event.team_id : patch.team_id,
+         patch.tax_rate_bps === undefined ? event.tax_rate_bps : patch.tax_rate_bps],
       );
       return { event: presentEvent(r.rows[0]!) };
     });
@@ -192,9 +195,9 @@ export function eventsRoutes(app: FastifyInstance, ctx: Ctx): void {
       requireActive(event);
       const id = newId("tt");
       await c.query(
-        `INSERT INTO ticket_types (id, event_id, name, price_cents, quantity, max_per_order, sales_start, sales_end)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-        [id, event.id, body.name, body.price_cents, body.quantity, body.max_per_order ?? LIMITS.maxPerOrderDefault, start, end],
+        `INSERT INTO ticket_types (id, event_id, name, price_cents, quantity, max_per_order, sales_start, sales_end, fee_cents)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [id, event.id, body.name, body.price_cents, body.quantity, body.max_per_order ?? LIMITS.maxPerOrderDefault, start, end, body.fee_cents ?? 0],
       );
       return presentTicketType((await ticketTypes(c, event.id, id))[0]!);
     });
@@ -226,8 +229,8 @@ export function eventsRoutes(app: FastifyInstance, ctx: Ctx): void {
         }
         await c.query(
           `UPDATE ticket_types SET name = $2, price_cents = $3, quantity = $4, max_per_order = $5,
-           sales_start = $6, sales_end = $7 WHERE id = $1`,
-          [ttId, body.name ?? type.name, body.price_cents ?? type.price_cents, quantity, body.max_per_order ?? type.max_per_order, start, end],
+           sales_start = $6, sales_end = $7, fee_cents = $8 WHERE id = $1`,
+          [ttId, body.name ?? type.name, body.price_cents ?? type.price_cents, quantity, body.max_per_order ?? type.max_per_order, start, end, body.fee_cents ?? type.fee_cents],
         );
         if (quantity > type.quantity) await promoteWaitlist(ctx, c, [ttId]);
       }

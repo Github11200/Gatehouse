@@ -30,6 +30,14 @@ export type ErrorCode =
   | "ticket_void"
   | "payload_too_large"
   | "rate_limited"
+  | "invalid_promo_code"
+  | "promo_code_taken"
+  | "promo_code_exhausted"
+  | "promo_code_already_used"
+  | "max_redemptions_below_used"
+  | "seat_unavailable"
+  | "transfer_closed"
+  | "transfer_limit_reached"
   | "internal_error";
 
 const STATUS: Record<ErrorCode, number> = {
@@ -64,6 +72,14 @@ const STATUS: Record<ErrorCode, number> = {
   ticket_void: 409,
   payload_too_large: 413,
   rate_limited: 429,
+  invalid_promo_code: 400,
+  promo_code_taken: 409,
+  promo_code_exhausted: 409,
+  promo_code_already_used: 409,
+  max_redemptions_below_used: 409,
+  seat_unavailable: 409,
+  transfer_closed: 409,
+  transfer_limit_reached: 409,
   internal_error: 500,
 };
 

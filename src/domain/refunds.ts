@@ -10,11 +10,19 @@ export async function refundTickets(
   items: OrderItemRow[],
   tickets: TicketRow[],
   status: "refunded" | "partially_refunded",
+  includeFees = false,
 ) {
   assertTransition(order.status, status);
   const ticketIds = tickets.map((ticket) => ticket.id);
-  const amount = tickets.reduce((sum, ticket) => sum + ticket.price_cents, 0);
-  await c.query("UPDATE tickets SET status = 'void' WHERE id = ANY($1)", [ticketIds]);
+  // A normal refund returns price_paid + tax and keeps the fee. Cancelling an event
+  // (includeFees) returns price_paid + fee + tax. Each void ticket records what it was paid back.
+  const refundOf = (ticket: TicketRow) => ticket.price_cents + ticket.tax_cents + (includeFees ? ticket.fee_cents : 0);
+  const amount = tickets.reduce((sum, ticket) => sum + refundOf(ticket), 0);
+  await c.query(
+    `UPDATE tickets AS t SET status = 'void', refunded_cents = v.refunded
+       FROM unnest($1::text[], $2::bigint[]) AS v(id, refunded) WHERE t.id = v.id`,
+    [ticketIds, tickets.map(refundOf)],
+  );
   const { rows: [refund] } = await c.query<RefundRow>(
     "INSERT INTO refunds (id, order_id, amount_cents, ticket_ids) VALUES ($1, $2, $3, $4) RETURNING *",
     [newId("ref"), order.id, amount, ticketIds],

@@ -14,5 +14,7 @@ COPY --from=build /app/dist ./dist
 COPY package.json ./
 COPY src/db/schema.sql ./src/db/schema.sql
 USER node
+# Production: run behind a TLS proxy and bind loopback (set HOST=127.0.0.1);
+# set a unique POSTGRES_PASSWORD rather than the local-only default.
 EXPOSE 8080
 CMD ["node", "dist/src/main.js"]

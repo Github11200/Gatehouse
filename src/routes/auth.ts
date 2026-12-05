@@ -3,6 +3,7 @@ import { z } from "zod";
 import { DUMMY_HASH, hashPassword, requireUser, verifyPassword } from "../auth.js";
 import { LIMITS } from "../config.js";
 import type { Ctx } from "../context.js";
+import type { Client } from "../db/pool.js";
 import { ApiError } from "../errors.js";
 import { newId, newToken, sha256 } from "../ids.js";
 import { presentUser, type UserRow } from "../present.js";
@@ -13,40 +14,38 @@ const noNul = (s: string) => !s.includes("\0");
 const RegisterBody = z.object({ email: email(), password, name: nonEmpty(200).refine(noNul) });
 const LoginBody = z.object({ email: z.string().max(320).refine(noNul), password: z.string().max(LIMITS.passwordMax) });
 
-// Failed logins per email, kept in memory: { email_lower -> failure timestamps (ms) }.
-const failures = new Map<string, number[]>();
+// Login-failure throttling is backed by Postgres (table login_failures) so the limit is
+// durable and shared across app processes. Each failed login inserts one row; a count of
+// recent rows within loginFailureWindowSeconds >= loginFailureMax means the next attempt
+// (the 11th failure by default) and every attempt until the window passes returns 429.
 const windowMs = LIMITS.loginFailureWindowSeconds * 1000;
 
-const SWEEP_AT = 10_000;
-// Hard cap. Evicting the oldest key can't be abused to reset a victim's counter:
-// filling 100k keys inside one window takes 100k scrypt checks, far beyond throughput.
-const MAX_TRACKED = 100_000;
-
-// Bounded memory: once many emails are tracked, drop every expired entry.
-function sweepFailures(now: number): void {
-  if (failures.size < SWEEP_AT) return;
-  for (const [key, list] of failures) {
-    if (list.every((t) => now - t >= windowMs)) failures.delete(key);
-  }
-  while (failures.size >= MAX_TRACKED) {
-    const oldest = failures.keys().next().value;
-    if (oldest === undefined) break;
-    failures.delete(oldest);
-  }
+// The window is measured against the application clock (Date.now()), matching the original
+// semantics: a failure is "recent" while now - failed_at < windowMs (strict), so an attempt
+// exactly windowMs later is allowed again. The rows live in Postgres, so the limit is durable
+// and shared across processes; only the "current time" reference comes from the app.
+function windowCutoff(now: number): string {
+  return new Date(now - windowMs).toISOString();
 }
 
-function recentFailures(key: string, now: number): number[] {
-  const list = (failures.get(key) ?? []).filter((t) => now - t < windowMs);
-  if (list.length) failures.set(key, list);
-  else failures.delete(key);
-  return list;
+// Count failures for this email inside the window. Prunes expired rows for this email first,
+// opportunistically bounding the table without a separate sweeper.
+async function recentFailureCount(c: Client, key: string, now: number): Promise<number> {
+  const cutoff = windowCutoff(now);
+  await c.query(
+    "DELETE FROM login_failures WHERE email_lower = $1 AND failed_at <= $2::timestamptz",
+    [key, cutoff],
+  );
+  const r = await c.query<{ n: number }>(
+    "SELECT count(*)::int AS n FROM login_failures WHERE email_lower = $1 AND failed_at > $2::timestamptz",
+    [key, cutoff],
+  );
+  return r.rows[0]?.n ?? 0;
 }
 
-function checkRateLimit(key: string, now: number): number[] {
-  const recent = recentFailures(key, now);
-  if (recent.length >= LIMITS.loginFailureMax)
+async function checkRateLimit(c: Client, key: string, now: number): Promise<void> {
+  if ((await recentFailureCount(c, key, now)) >= LIMITS.loginFailureMax)
     throw new ApiError("rate_limited", "Too many failed logins; try again later");
-  return recent;
 }
 
 async function issueToken(ctx: Ctx, userId: string): Promise<string> {
@@ -76,19 +75,18 @@ export function authRoutes(app: FastifyInstance, ctx: Ctx): void {
   app.post("/api/auth/login", async (req) => {
     const body = parse(LoginBody, req.body);
     const key = body.email.trim().toLowerCase();
-    checkRateLimit(key, Date.now());
+    await checkRateLimit(ctx.db, key, Date.now());
     const r = await ctx.db.query<UserRow & { password_hash: string }>(
       "SELECT id, email, name, created_at, password_hash FROM users WHERE email_lower = $1",
       [key],
     );
     const row = r.rows[0];
     const ok = await verifyPassword(body.password, row?.password_hash ?? (await DUMMY_HASH));
-    // Other login attempts can finish while this request awaits scrypt.
+    // Other login attempts can finish while this request awaits scrypt, so re-check.
     const now = Date.now();
-    const recent = checkRateLimit(key, now);
+    await checkRateLimit(ctx.db, key, now);
     if (!row || !ok) {
-      sweepFailures(now);
-      failures.set(key, [...recent, now]);
+      await ctx.db.query("INSERT INTO login_failures (email_lower, failed_at) VALUES ($1, $2::timestamptz)", [key, new Date(now).toISOString()]);
       throw new ApiError("unauthenticated", "Invalid email or password");
     }
     const token = await issueToken(ctx, row.id);

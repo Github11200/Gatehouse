@@ -5,6 +5,7 @@ import { CARDS, LIMITS } from "../config.js";
 import type { Ctx } from "../context.js";
 import { tx, type Client } from "../db/pool.js";
 import { lockTicketTypes, remainingByType } from "../domain/inventory.js";
+import { orderTotals, priceUnit } from "../domain/pricing.js";
 import {
   assertTransition, issueTickets, loadItems, lockOrder, noNul, presentOrderView, presentTickets,
   loadTickets, visibleOrder,
@@ -53,7 +54,7 @@ function cardResult(body: unknown): "success" | "declined" {
   throw new ApiError("invalid_card", "Card number is not valid");
 }
 
-interface LockedType { id: string; price_cents: number; sales_start: Date | null; sales_end: Date | null }
+interface LockedType { id: string; price_cents: number; fee_cents: number; sales_start: Date | null; sales_end: Date | null }
 
 async function createOrder(ctx: Ctx, c: Client, eventId: string, lines: Line[], user: AuthedUser) {
   const ids = lines.map((l) => l.ticket_type_id);
@@ -62,7 +63,7 @@ async function createOrder(ctx: Ctx, c: Client, eventId: string, lines: Line[], 
   const event = ev.rows[0];
   if (!event) throw notFound("Event");
   const types = await c.query<LockedType>(
-    "SELECT id, price_cents, sales_start, sales_end FROM ticket_types WHERE event_id = $1 AND id = ANY($2)",
+    "SELECT id, price_cents, fee_cents, sales_start, sales_end FROM ticket_types WHERE event_id = $1 AND id = ANY($2)",
     [eventId, ids],
   );
   const byId = new Map(types.rows.map((t) => [t.id, t]));
@@ -79,21 +80,46 @@ async function createOrder(ctx: Ctx, c: Client, eventId: string, lines: Line[], 
     }
   }
 
-  const items: OrderItemRow[] = lines.map((l) => ({ ...l, unit_price_cents: byId.get(l.ticket_type_id)!.price_cents }));
-  const total = items.reduce((s, i) => s + i.quantity * i.unit_price_cents, 0);
-  const free = total === 0;
+  // Price each line at order-creation time. Slice 1 has no promo code, so discount is 0;
+  // slice 2 supplies a per-type discount here. Fee and tax come from the ticket type and event.
+  const items: OrderItemRow[] = lines.map((l) => {
+    const t = byId.get(l.ticket_type_id)!;
+    const unit = priceUnit({ price_cents: t.price_cents, fee_cents: t.fee_cents, tax_rate_bps: event.tax_rate_bps });
+    return {
+      ticket_type_id: l.ticket_type_id,
+      quantity: l.quantity,
+      unit_price_cents: t.price_cents,
+      unit_discount_cents: unit.discount_cents,
+      unit_fee_cents: unit.fee_cents,
+      unit_tax_cents: unit.tax_cents,
+    };
+  });
+  const totals = orderTotals(items.map((i) => ({
+    quantity: i.quantity,
+    list_price_cents: i.unit_price_cents,
+    unit: {
+      price_paid_cents: i.unit_price_cents - (i.unit_discount_cents ?? 0),
+      discount_cents: i.unit_discount_cents ?? 0,
+      fee_cents: i.unit_fee_cents ?? 0,
+      tax_cents: i.unit_tax_cents ?? 0,
+    },
+  })));
+  // An order is free only when the total is 0: a price-0 ticket with a fee still must be paid.
+  const free = totals.total_cents === 0;
   const { rows: [order] } = await c.query<OrderRow>(
-    `INSERT INTO orders (id, user_id, event_id, org_id, status, total_cents, expires_at, paid_at)
-     VALUES ($1, $2, $3, $4, $5, $6,
+    `INSERT INTO orders (id, user_id, event_id, org_id, status, total_cents, subtotal_cents, discount_cents, fees_cents, tax_cents, expires_at, paid_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $9, $10, $11, $12,
              CASE WHEN $7 THEN NULL ELSE clock_timestamp() + make_interval(secs => $8) END,
              CASE WHEN $7 THEN now() END)
      RETURNING *`,
-    [newId("ord"), user.id, eventId, event.org_id, free ? "paid" : "pending", total, free, ctx.config.orderHoldSeconds],
+    [newId("ord"), user.id, eventId, event.org_id, free ? "paid" : "pending", totals.total_cents, free, ctx.config.orderHoldSeconds,
+     totals.subtotal_cents, totals.discount_cents, totals.fees_cents, totals.tax_cents],
   );
   await c.query(
-    `INSERT INTO order_items (order_id, ticket_type_id, quantity, unit_price_cents)
-     SELECT $1, * FROM unnest($2::text[], $3::int[], $4::bigint[])`,
-    [order!.id, items.map((i) => i.ticket_type_id), items.map((i) => i.quantity), items.map((i) => i.unit_price_cents)],
+    `INSERT INTO order_items (order_id, ticket_type_id, quantity, unit_price_cents, unit_discount_cents, unit_fee_cents, unit_tax_cents)
+     SELECT $1, * FROM unnest($2::text[], $3::int[], $4::bigint[], $5::bigint[], $6::bigint[], $7::bigint[])`,
+    [order!.id, items.map((i) => i.ticket_type_id), items.map((i) => i.quantity), items.map((i) => i.unit_price_cents),
+     items.map((i) => i.unit_discount_cents ?? 0), items.map((i) => i.unit_fee_cents ?? 0), items.map((i) => i.unit_tax_cents ?? 0)],
   );
   const tickets = free ? await issueTickets(c, order!, items, user) : [];
   const view = presentOrderView(order!, items);

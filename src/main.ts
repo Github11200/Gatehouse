@@ -10,7 +10,9 @@ await applySchema(db);
 config.cursorSecret = await loadCursorSecret(db, config);
 const ctx = { db, config };
 const app = await buildApp(ctx, { logger: true });
-await app.listen({ port: config.port, host: "0.0.0.0" });
+// Bind host is configurable via HOST; defaults to 0.0.0.0 so docker keeps working.
+// In production, set HOST to a loopback address behind a TLS proxy.
+await app.listen({ port: config.port, host: process.env.HOST ?? "0.0.0.0" });
 const stopWorkers = startWorkers(ctx);
 
 for (const sig of ["SIGTERM", "SIGINT"] as const) {
