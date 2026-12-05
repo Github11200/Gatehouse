@@ -59,3 +59,4 @@ Launch notes: copilot: `copilot --allow-all-tools -i "<brief>"`. pi needs `-ne` 
 - 11:09 refunds/ledger/waitlist/cancel + orders functional tests done. Full non-e2e suite 168/168. All builders finished; only qa + copilot-sec (idle) remain.
 - 11:09 spawned sec-rules (pi sol): user's security rule list -> ACCEPTANCE.md section + tests + fixes. Sent qa verify, copilot rescan.
 - 11:10 QA verify vs compose: 42/43, startup 14.5s, 0 app failures (1 test-isolation bug in test/e2e/auth.test.ts, qa fixing).
+- 11:12 copilot rescan: 3 findings (2 medium, 1 low) all fixed + regression tests. Spawned perf (pi sol) and docs (pi terra).
