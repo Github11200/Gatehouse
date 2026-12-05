@@ -8,7 +8,7 @@ description: Build a secure, adaptable app fast for a solo hackathon. Use when a
 Start with `/poteto-mode`, then `/ecc:plan`. Work in this order, and do not skip a step.
 
 ## 1. Spec first (15 minutes, no code)
-- Rewrite the spec as a checklist of testable behaviours in `ACCEPTANCE.md`.
+- Rewrite the spec as a checklist of testable behaviours in `docs/ACCEPTANCE.md`.
 - Mark each one: must-have, nice-to-have, out of scope.
 - Note every ambiguous rule and pick the simplest reading — write the choice down, so you can change it in one place later.
 

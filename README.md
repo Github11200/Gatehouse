@@ -1,6 +1,6 @@
 # Gatehouse
 
-Gatehouse is the backend of a simplified Luma-style event platform. Organizations create events, sell tickets, check attendees in, refund orders and receive webhooks. The API contract is [SPEC.md](SPEC.md) plus Addendum A (teams) and Addendum B (promo codes, transfers, seats and fees).
+Gatehouse is the backend of a simplified Luma-style event platform. Organizations create events, sell tickets, check attendees in, refund orders and receive webhooks. The API contract is [docs/SPEC.md](docs/SPEC.md) plus Addendum A (teams) and Addendum B (promo codes, transfers, seats and fees).
 
 ## Quick start
 
@@ -143,7 +143,7 @@ Each race is decided inside one PostgreSQL transaction by a row lock or a unique
 | No secrets in logs: request URL and headers are not logged; password, token, secret and card fields redacted | `src/app.ts:38-46` |
 | Pagination cursors encrypted and bound to the list that issued them | `src/pagination.ts:6-18` |
 
-Scanner results for this build (Semgrep, CodeQL, OSV-Scanner, npm audit, gitleaks, TruffleHog, Trivy, AgentShield) are in [SECURITY_FINDINGS.md](SECURITY_FINDINGS.md).
+Scanner results for this build (Semgrep, CodeQL, OSV-Scanner, npm audit, gitleaks, TruffleHog, Trivy, AgentShield) are in [docs/SECURITY_FINDINGS.md](docs/SECURITY_FINDINGS.md).
 
 ## Tests
 

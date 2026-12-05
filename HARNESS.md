@@ -10,21 +10,21 @@ This file covers the agent setup used to build and test Gatehouse, and where eac
 | pstack `poteto-mode` | Task router. Restates the goal, picks a playbook, and routes steps to specialist skills (`interrogate`, `thermo-nuclear-review`, `verify`, `tdd`, `spec-guard`). Started first, as `CLAUDE.md` requires. |
 | ECC plugin | Planning (`/ecc:plan`), `/security-scan` and AgentShield (`npx ecc-agentshield scan`). |
 | herdr-app and `hc` | Ran every subagent in its own terminal: `hc run` to start one, `hc send` / `hc wait` / `hc read` to steer and collect it, `hc kill` / `hc rm` to remove it when done. |
-| Subagents | Claude Sonnet and Opus (spec-guard, orders and concurrency, reviews), pi (main implementation builder), opencode (black-box QA), GitHub Copilot (independent security review, fix waves, live checks). `PROGRESS.md` records which tool and model owned each task. |
+| Subagents | Claude Sonnet and Opus (spec-guard, orders and concurrency, reviews), pi (main implementation builder), opencode (black-box QA), GitHub Copilot (independent security review, fix waves, live checks). `docs/PROGRESS.md` records which tool and model owned each task. |
 
 Three roles, from `CLAUDE.md`:
 
 | Role | Owns | Definition |
 |---|---|---|
 | Builder | Implementation, slice by slice, test first, spec values in `src/config.ts` | `.claude/agents/builder.md` |
-| Spec-guard | `ACCEPTANCE.md` and the final "does it do what the spec says" gate | `.claude/agents/spec-guard.md`, skill `spec-guard` |
+| Spec-guard | `docs/ACCEPTANCE.md` and the final "does it do what the spec says" gate | `.claude/agents/spec-guard.md`, skill `spec-guard` |
 | Break-it | Adversarial QA and security pass. Always a fresh agent, never the one that wrote the code. | `.claude/agents/break-it-tester.md`, `prompts/break-it.md` |
 
 Each worker got a brief with a small, exact scope: a disjoint set of files to build, or one test or scanner to run. The lead merged nothing it had not reviewed.
 
 ```text
-SPEC.md + Addendum A + Addendum B
-  -> spec-guard: ACCEPTANCE.md (testable checklist)
+docs/SPEC.md + Addendum A + Addendum B
+  -> spec-guard: docs/ACCEPTANCE.md (testable checklist)
   -> lead: scaffold, schema, shared helpers, config
   -> builders in parallel, one per disjoint file set (briefs in prompts/briefs/)
   -> lead reviews diffs, runs the suite
@@ -58,10 +58,10 @@ phase 5  review: interrogate adversaries (money + seats, access + transfers)
          critical/high with regression tests
    |
 phase 6  cleanup and docs: README.md, HARNESS.md, DECISIONS.md,
-         ACCEPTANCE.md, PROGRESS.md, SECURITY_FINDINGS.md
+         docs/ACCEPTANCE.md, docs/PROGRESS.md, docs/SECURITY_FINDINGS.md
 ```
 
-Results and fixes are in `SECURITY_FINDINGS.md` and the final section of `PROGRESS.md`.
+Results and fixes are in `docs/SECURITY_FINDINGS.md` and the final section of `docs/PROGRESS.md`.
 
 ## Where the harness files live
 
@@ -77,13 +77,13 @@ Results and fixes are in `SECURITY_FINDINGS.md` and the final section of `PROGRE
 | `skills-lock.json` | Pinned source commit and hash of each installed pstack skill |
 | `.opencode/` | opencode agents, commands and skills (mirrors `.claude/`) |
 | `opencode.json` | opencode config: model and `AGENTS.md` as instructions |
-| `prompts/kickoff.md` | Kickoff prompt: `poteto-mode`, then `/ecc:plan`, then `ACCEPTANCE.md` |
+| `prompts/kickoff.md` | Kickoff prompt: `poteto-mode`, then `/ecc:plan`, then `docs/ACCEPTANCE.md` |
 | `prompts/midway-change.md` | Procedure for the midway spec change |
 | `prompts/break-it.md` | Break-it checklist for the 6 pm freeze |
 | `prompts/briefs/` | Worker briefs from the build; `prompts/briefs/fixes/` holds one brief per fix agent |
 | `harness-tests/smoke-checklist.md` | The 45-minute smoke checklist |
 | `test/perf/` | Load test: `load.ts`, `seed.sql`, `README.md` with method and results |
-| `PROGRESS.md` | Handoff log: subagent ownership, timeline, verification |
-| `ACCEPTANCE.md` | Spec checklist with evidence per item |
+| `docs/PROGRESS.md` | Handoff log: subagent ownership, timeline, verification |
+| `docs/ACCEPTANCE.md` | Spec checklist with evidence per item |
 | `DECISIONS.md` | Calls made where the spec is silent |
-| `SECURITY_FINDINGS.md` | Scanner and review results, fixed and open items |
+| `docs/SECURITY_FINDINGS.md` | Scanner and review results, fixed and open items |

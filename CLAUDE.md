@@ -10,7 +10,7 @@ This file is the project instructions. Per Jinay's global `AGENTS.md`, this proj
 
 1. `/poteto-mode <paste the spec>` — pstack is the task router. It restates the goal, picks a playbook, and routes steps to specialist skills. It does not auto-invoke, so this file tells you to run it.
 2. `/ecc:plan "<paste the spec>"` — ECC restates the plan and waits for approval before touching code. Then TDD: failing test first, then implementation.
-3. Spec-guard turns the spec into `ACCEPTANCE.md` — a checklist of testable behaviours, must-have / nice-to-have / out of scope. Nothing is done until that checklist is green.
+3. Spec-guard turns the spec into `docs/ACCEPTANCE.md` — a checklist of testable behaviours, must-have / nice-to-have / out of scope. Nothing is done until that checklist is green.
 
 ## The loop — keep going until the acceptance checklist is green
 
@@ -27,7 +27,7 @@ build one slice -> test it -> break-it subagent (fresh, herdr) -> fix top 3 only
 
 ## Midway spec change — Sonnet job, not Opus
 
-1. Spec-guard updates `ACCEPTANCE.md` and re-prioritises: what is now must-have, what is cut.
+1. Spec-guard updates `docs/ACCEPTANCE.md` and re-prioritises: what is now must-have, what is cut.
 2. Update the single config / constants file first.
 3. Grep for the old value everywhere — no silent leftovers.
 4. Re-run the full suite before building anything new on top of it.
@@ -36,7 +36,7 @@ build one slice -> test it -> break-it subagent (fresh, herdr) -> fix top 3 only
 ## Roles — only 3
 
 - **Builder / Engineer** — main agent, Opus high. Owns implementation, slice by slice, tests first, config in one place.
-- **Spec-guard / PM-lite** — owns `ACCEPTANCE.md` and the final gate: does the app actually do what the spec says?
+- **Spec-guard / PM-lite** — owns `docs/ACCEPTANCE.md` and the final gate: does the app actually do what the spec says?
 - **Break-it / QA + Security** — a fresh subagent, never the agent that wrote the code. Runs the tests, tries input/security/state attacks, reports pass/fail with evidence.
 
 ## Security — behind the scenes

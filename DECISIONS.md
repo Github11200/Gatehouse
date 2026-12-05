@@ -1,6 +1,6 @@
 # Decisions
 
-Judgment calls where SPEC.md, Addendum A (Teams) or Addendum B (promo codes, fees/tax, seats, transfers) is silent. Product lens: a simplified Luma-style event platform backend.
+Judgment calls where docs/SPEC.md, Addendum A (Teams) or Addendum B (promo codes, fees/tax, seats, transfers) is silent. Product lens: a simplified Luma-style event platform backend.
 
 ## Original spec
 
