@@ -1,4 +1,232 @@
 import type { FastifyInstance } from "fastify";
+import { z } from "zod";
+import { requireMember, requireUser, type AuthedUser } from "../auth.js";
+import { CARDS, LIMITS } from "../config.js";
 import type { Ctx } from "../context.js";
+import { tx, type Client } from "../db/pool.js";
+import { lockTicketTypes, remainingByType } from "../domain/inventory.js";
+import {
+  assertTransition, issueTickets, loadItems, lockOrder, noNul, presentOrderView, presentTickets,
+  loadTickets, visibleOrder,
+} from "../domain/orders.js";
+import { promoteWaitlist, waitlistCount } from "../domain/waitlist.js";
+import { ApiError, forbidden, invalid, notFound } from "../errors.js";
+import { newId, sha256 } from "../ids.js";
+import { parsePage, toPage } from "../pagination.js";
+import { presentTicket, type EventRow, type OrderItemRow, type OrderRow, type TicketRow } from "../present.js";
+import { emitWebhook } from "../webhooks/emit.js";
+import { int, MALFORMED_JSON, parse } from "../validate.js";
 
-export function ordersRoutes(_app: FastifyInstance, _ctx: Ctx): void {}
+const OrderBody = z.object({
+  items: z.array(z.object({
+    ticket_type_id: z.string().min(1).max(200).refine(noNul, "invalid id"),
+    quantity: int(1, LIMITS.quantityMax),
+  })).min(1).max(100),
+});
+
+const KEY_PATTERN = new RegExp(`^[\\x20-\\x7E]{1,${LIMITS.idempotencyKeyMax}}$`);
+
+type Line = { ticket_type_id: string; quantity: number };
+type OrderParams = { orderId: string };
+
+function idempotencyKey(header: unknown): string {
+  if (typeof header !== "string" || !KEY_PATTERN.test(header)) {
+    throw invalid(`Idempotency-Key header is required: 1 to ${LIMITS.idempotencyKeyMax} printable ASCII characters`);
+  }
+  return header;
+}
+
+// Lines for the same ticket type are summed; sorted so split or reordered lines hash the same.
+function aggregate(items: Line[]): Line[] {
+  const sums = new Map<string, number>();
+  for (const i of items) sums.set(i.ticket_type_id, (sums.get(i.ticket_type_id) ?? 0) + i.quantity);
+  return [...sums].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([ticket_type_id, quantity]) => ({ ticket_type_id, quantity }));
+}
+
+function cardResult(body: unknown): "success" | "declined" {
+  if (body === MALFORMED_JSON) throw invalid("Malformed JSON body");
+  const card = typeof body === "object" && body !== null ? (body as { card_number?: unknown }).card_number : undefined;
+  if (card === CARDS.success) return "success";
+  if (card === CARDS.declined) return "declined";
+  throw new ApiError("invalid_card", "Card number is not valid");
+}
+
+interface LockedType { id: string; price_cents: number; sales_start: Date | null; sales_end: Date | null }
+
+async function createOrder(ctx: Ctx, c: Client, eventId: string, lines: Line[], user: AuthedUser) {
+  const ids = lines.map((l) => l.ticket_type_id);
+  await lockTicketTypes(c, ids);
+  const ev = await c.query<EventRow>("SELECT * FROM events WHERE id = $1 AND status = 'published'", [eventId]);
+  const event = ev.rows[0];
+  if (!event) throw notFound("Event");
+  const types = await c.query<LockedType>(
+    "SELECT id, price_cents, sales_start, sales_end FROM ticket_types WHERE event_id = $1 AND id = ANY($2)",
+    [eventId, ids],
+  );
+  const byId = new Map(types.rows.map((t) => [t.id, t]));
+  const now = new Date();
+  for (const t of types.rows) {
+    if ((t.sales_start && now < t.sales_start) || (t.sales_end && now >= t.sales_end) || now >= event.starts_at) {
+      throw new ApiError("sales_closed", "Ticket sales are closed");
+    }
+  }
+  const remaining = await remainingByType(c, ids);
+  for (const l of lines) {
+    if (l.quantity > (remaining.get(l.ticket_type_id) ?? 0) || (await waitlistCount(c, l.ticket_type_id)) > 0) {
+      throw new ApiError("sold_out", "Not enough tickets left");
+    }
+  }
+
+  const items: OrderItemRow[] = lines.map((l) => ({ ...l, unit_price_cents: byId.get(l.ticket_type_id)!.price_cents }));
+  const total = items.reduce((s, i) => s + i.quantity * i.unit_price_cents, 0);
+  const free = total === 0;
+  const { rows: [order] } = await c.query<OrderRow>(
+    `INSERT INTO orders (id, user_id, event_id, org_id, status, total_cents, expires_at, paid_at)
+     VALUES ($1, $2, $3, $4, $5, $6,
+             CASE WHEN $7 THEN NULL ELSE now() + make_interval(secs => $8) END,
+             CASE WHEN $7 THEN now() END)
+     RETURNING *`,
+    [newId("ord"), user.id, eventId, event.org_id, free ? "paid" : "pending", total, free, ctx.config.orderHoldSeconds],
+  );
+  await c.query(
+    `INSERT INTO order_items (order_id, ticket_type_id, quantity, unit_price_cents)
+     SELECT $1, * FROM unnest($2::text[], $3::int[], $4::bigint[])`,
+    [order!.id, items.map((i) => i.ticket_type_id), items.map((i) => i.quantity), items.map((i) => i.unit_price_cents)],
+  );
+  const tickets = free ? await issueTickets(c, order!, items, user) : [];
+  const view = presentOrderView(order!, items);
+  if (free) await emitWebhook(c, event.org_id, "order.paid", { order: view, tickets: presentTickets(tickets, false) });
+  return { order: view, tickets: presentTickets(tickets, true) };
+}
+
+export function ordersRoutes(app: FastifyInstance, ctx: Ctx): void {
+  const secret = ctx.config.cursorSecret;
+
+  app.post<{ Params: { eventId: string } }>("/api/events/:eventId/orders", async (req, reply) => {
+    const user = await requireUser(ctx, req);
+    const { eventId } = req.params;
+    const ev = noNul(eventId) ? await ctx.db.query("SELECT 1 FROM events WHERE id = $1 AND status = 'published'", [eventId]) : null;
+    if (!ev?.rowCount) throw notFound("Event");
+    const key = idempotencyKey(req.headers["idempotency-key"]);
+    const lines = aggregate(parse(OrderBody, req.body).items);
+    const types = await ctx.db.query<{ id: string; max_per_order: number }>(
+      "SELECT id, max_per_order FROM ticket_types WHERE event_id = $1 AND id = ANY($2)",
+      [eventId, lines.map((l) => l.ticket_type_id)],
+    );
+    if (types.rowCount !== lines.length) throw invalid("Unknown ticket type for this event");
+    const max = new Map(types.rows.map((t) => [t.id, t.max_per_order]));
+    if (lines.some((l) => l.quantity > max.get(l.ticket_type_id)!)) {
+      throw new ApiError("max_per_order_exceeded", "Quantity exceeds the ticket type's max_per_order");
+    }
+    const hash = sha256(JSON.stringify({ event_id: eventId, items: lines }));
+
+    // The key row is inserted first in the same transaction: a concurrent request with the same key
+    // waits on the unique index, and a failed request rolls its key back.
+    const result = await tx(ctx.db, async (c) => {
+      const idem = [user.id, "order", key];
+      const ins = await c.query(
+        "INSERT INTO idempotency_keys (user_id, scope, key, request_hash) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+        [...idem, hash],
+      );
+      if (!ins.rowCount) {
+        const prev = await c.query<{ request_hash: string; status_code: number; response: unknown }>(
+          "SELECT request_hash, status_code, response FROM idempotency_keys WHERE user_id = $1 AND scope = $2 AND key = $3",
+          idem,
+        );
+        const row = prev.rows[0];
+        if (!row || row.request_hash !== hash) throw new ApiError("idempotency_conflict", "Idempotency-Key was used with a different request");
+        return { status: row.status_code, body: row.response };
+      }
+      const body = await createOrder(ctx, c, eventId, lines, user);
+      await c.query(
+        "UPDATE idempotency_keys SET status_code = 201, response = $4 WHERE user_id = $1 AND scope = $2 AND key = $3",
+        [...idem, JSON.stringify(body)],
+      );
+      return { status: 201, body };
+    });
+    return reply.status(result.status).send(result.body);
+  });
+
+  app.post<{ Params: OrderParams }>("/api/orders/:orderId/pay", async (req) => {
+    const user = await requireUser(ctx, req);
+    const { orderId } = req.params;
+    if (!(await visibleOrder(ctx.db, orderId, user.id)).isBuyer) throw forbidden();
+    const card = cardResult(req.body);
+    return tx(ctx.db, async (c) => {
+      const locked = await lockOrder(c, orderId);
+      if (!locked) throw notFound("Order");
+      const { order, items, status } = locked;
+      assertTransition(status, "paid");
+      if (card === "declined") throw new ApiError("payment_declined", "Card was declined");
+      const { rows: [paid] } = await c.query<OrderRow>(
+        "UPDATE orders SET status = 'paid', card_last4 = $2, paid_at = now(), updated_at = now() WHERE id = $1 RETURNING *",
+        [order.id, CARDS.success.slice(-4)],
+      );
+      const tickets = await issueTickets(c, order, items, user);
+      await c.query(
+        "INSERT INTO ledger_entries (id, org_id, order_id, type, amount_cents) VALUES ($1, $2, $3, 'payment', $4)",
+        [newId("led"), order.org_id, order.id, order.total_cents],
+      );
+      const view = presentOrderView(paid!, items);
+      await emitWebhook(c, order.org_id, "order.paid", { order: view, tickets: presentTickets(tickets, false) });
+      return { order: view, tickets: presentTickets(tickets, true) };
+    });
+  });
+
+  app.post<{ Params: OrderParams }>("/api/orders/:orderId/cancel", async (req) => {
+    const user = await requireUser(ctx, req);
+    const { orderId } = req.params;
+    if (!(await visibleOrder(ctx.db, orderId, user.id)).isBuyer) throw forbidden();
+    return tx(ctx.db, async (c) => {
+      const locked = await lockOrder(c, orderId);
+      if (!locked) throw notFound("Order");
+      const { order, items, status } = locked;
+      assertTransition(status, "cancelled");
+      const { rows: [cancelled] } = await c.query<OrderRow>(
+        "UPDATE orders SET status = 'cancelled', updated_at = now() WHERE id = $1 RETURNING *",
+        [order.id],
+      );
+      await promoteWaitlist(ctx, c, items.map((i) => i.ticket_type_id));
+      return { order: presentOrderView(cancelled!, items) };
+    });
+  });
+
+  app.get<{ Params: OrderParams }>("/api/orders/:orderId", async (req) => {
+    const user = await requireUser(ctx, req);
+    const { order, items, isBuyer } = await visibleOrder(ctx.db, req.params.orderId, user.id);
+    return { order: presentOrderView(order, items), tickets: presentTickets(await loadTickets(ctx.db, order.id), isBuyer) };
+  });
+
+  async function orderPage(query: unknown, where: string, value: string) {
+    const page = parsePage(query, secret);
+    const r = await ctx.db.query<OrderRow & { seq: number }>(
+      `SELECT * FROM orders WHERE ${where} = $1 AND seq > $2 ORDER BY seq LIMIT $3`,
+      [value, page.after, page.limit + 1],
+    );
+    const items = await loadItems(ctx.db, r.rows.slice(0, page.limit).map((o) => o.id));
+    return toPage(r.rows, page, secret, (o) => presentOrderView(o, items.get(o.id) ?? []));
+  }
+
+  app.get("/api/me/orders", async (req) => {
+    const user = await requireUser(ctx, req);
+    return orderPage(req.query, "user_id", user.id);
+  });
+
+  app.get<{ Params: { orgId: string } }>("/api/orgs/:orgId/orders", async (req) => {
+    const user = await requireUser(ctx, req);
+    const { orgId } = req.params;
+    if (!noNul(orgId)) throw notFound("Organization");
+    await requireMember(ctx.db, orgId, user.id);
+    return orderPage(req.query, "org_id", orgId);
+  });
+
+  app.get("/api/me/tickets", async (req) => {
+    const user = await requireUser(ctx, req);
+    const page = parsePage(req.query, secret);
+    const r = await ctx.db.query<TicketRow & { seq: number }>(
+      "SELECT * FROM tickets WHERE lower(holder_email) = lower($1) AND seq > $2 ORDER BY seq LIMIT $3",
+      [user.email, page.after, page.limit + 1],
+    );
+    return toPage(r.rows, page, secret, (t) => presentTicket(t));
+  });
+}
