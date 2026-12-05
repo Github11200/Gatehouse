@@ -1,5 +1,3 @@
-I use Arch Linux, btw
-
 # Gatehouse
 
 Gatehouse is the backend of a simplified Luma-style event platform. Organizations create events, sell tickets, check attendees in, refund orders and receive webhooks. The API contract is [docs/SPEC.md](docs/SPEC.md) plus Addendum A (teams) and Addendum B (promo codes, transfers, seats and fees).
