@@ -162,7 +162,25 @@ Each race is decided inside one PostgreSQL transaction by a row lock or a unique
 | No secrets in logs: request URL and headers are not logged; password, token, secret and card fields redacted | `src/app.ts:38-46` |
 | Pagination cursors encrypted and bound to the list that issued them | `src/pagination.ts:6-18` |
 
-Scanner results for this build (Semgrep, CodeQL, OSV-Scanner, npm audit, gitleaks, TruffleHog, Trivy, AgentShield) are in [docs/SECURITY_FINDINGS.md](docs/SECURITY_FINDINGS.md).
+### Security testing tools
+
+The build was checked with several static and live security tools, as well as the test suite and adversarial review agents.
+
+| Kind | Tool | What it checks |
+|---|---|---|
+| Static | Semgrep (p/default, typescript, nodejsscan, owasp-top-ten, secrets) | Source code patterns |
+| Static | CodeQL (javascript-security-extended) | Data-flow analysis: injection, SSRF, prototype pollution |
+| Static | OSV-Scanner, `npm audit` | Known CVEs in dependencies |
+| Static | gitleaks, TruffleHog | Secrets in the tree and git history |
+| Static | Trivy (image, config, fs) | Image CVEs, Dockerfile and compose misconfiguration |
+| Static | AgentShield (`npx ecc-agentshield scan`) | Agent harness config, prompts, hooks |
+| Live | OWASP ZAP (baseline and active scan) | Web vulnerabilities against the running stack |
+| Live | Nuclei | Template-based vulnerability checks |
+| Live | sqlmap | SQL injection on query parameters |
+| Live | ffuf | Hidden path discovery |
+| Live | SecLists and `test/fuzz-payloads` fuzzing | Every route: 5xx, stack traces, cross-tenant access, slow responses |
+
+Results are in [docs/SECURITY_FINDINGS.md](docs/SECURITY_FINDINGS.md).
 
 ## Tests
 
