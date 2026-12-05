@@ -47,3 +47,4 @@ Launch notes: copilot: `copilot --allow-all-tools -i "<brief>"`. pi needs `-ne` 
 - 10:58 orgs/members done + reviewed (8 tests); fixed member-add body validation order.
 - 10:58 copilot-sec security reviewer launched. Policy: pi is the main builder; copilot for independent review.
 - 10:59 events done + reviewed (7 tests; local times now accept optional :ss). ACCEPTANCE.md: 133 items. test/fixtures.ts written by lead. Finished workers killed.
+- 11:01 TOKEN POLICY (user): minimize lead turns (long hc waits, grep-based review); new workers on pi terra (sol only for concurrency/security); no new Claude workers; qa/copilot only at milestones. copilot-sec first pass: 0 findings.
