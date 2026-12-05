@@ -31,9 +31,9 @@ Gatehouse is the backend of a simplified Luma-style event platform: orgs host ev
 | webhooks | pi gpt-6.2-sol | routes/webhooks.ts, workers/outbox.ts | done, killed |
 | orders | claude opus | routes/orders.ts, domain/orders.ts, workers/expiry.ts, test/fixtures.ts | done, killed |
 | attendees | pi gpt-6.2-sol | routes/checkin.ts, attendees.ts, covers.ts | done, killed (3 cancel-dependent tests pending: rerun test/checkin test/attendees test/covers after cancel lands) |
-| copilot-sec | copilot (gpt-6-luna) | SECURITY-REVIEW.md (read-only review; send "rescan") | running |
+| copilot-sec | copilot (gpt-6-luna) | SECURITY-REVIEW.md (read-only review; send "rescan") | done, removed |
 | refunds | pi gpt-6.2-sol | refunds, ledger, waitlist, cancel cascade | done, killed |
-| qa | opencode gpt-6.2-sol | test/e2e/* black-box vs docker compose | running |
+| qa | opencode gpt-6.2-sol | test/e2e/* black-box vs docker compose | done, removed |
 
 Cleanup: kill finished workers with `hc kill <name> && hc rm <name>` (rm alone fails on live terminals).
 Lock order everywhere: events row (FOR NO KEY UPDATE, so order INSERTs' FK key-share locks never block) -> ticket_types (sorted) -> orders.
@@ -88,7 +88,7 @@ State: ready to submit. Only the submission email is pending (ACCEPTANCE.md M3).
 | Check | Result |
 |---|---|
 | `npm run typecheck` | clean |
-| `npx vitest run` (non-live) | 48 files, 628 tests, all pass (was 40 files / 294) |
+| `npx vitest run` (non-live) | 48 files, 630 tests, all pass (was 40 files / 294) |
 | New edge suites | edge-auth 29, edge-precedence 32, edge-teams 39, edge-money 39, edge-promo 36, edge-seats 38, edge-transfers 27, edge-io 71 |
 | Live, clean `docker compose up` (`RUN_LIVE=1 BASE_URL=http://localhost:8080`) | test/e2e 43/43, test/live-concurrency 15/15 (incl. 7 hot ticket type load tests), test/fuzz 1/1 |
 | Verify walkthrough (`.claude/skills/verify/walkthrough.sh main\|expiry\|webhook`) | 154/154, 11/11, 21/21 |

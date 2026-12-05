@@ -1,6 +1,6 @@
 # Feature notes
 
-One file per feature area. Each says how a user reaches the feature, which curl calls drive it, and what tripped up earlier runs. The `walkthrough.sh` step names match the headings here.
+One file per feature area. Each says how a user reaches the feature, which curl calls drive it, and what tripped up earlier runs.
 
 | File | Covers |
 |---|---|

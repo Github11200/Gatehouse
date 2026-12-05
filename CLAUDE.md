@@ -43,7 +43,7 @@ build one slice -> test it -> break-it subagent (fresh, herdr) -> fix top 3 only
 
 - ECC `/security-scan` after every big change, and AgentShield (`npx ecc-agentshield scan`) before the 6pm freeze. AgentShield scans config/prompts/hooks/secrets — it does not pen-test the running app, so the break-it checklist is still a separate adversarial pass.
 - At 6pm: pstack `/interrogate` (three models try to break the diff) + `/thermo-nuclear-review`, then ECC `/security-scan`.
-- All user input is untrusted until validated. See `skills/break-it.md`.
+- All user input is untrusted until validated. See `.claude/skills/break-it/SKILL.md`.
 - Never open, print or edit secrets files (`.env`, `secrets.h`, credential configs) unless asked. Do not send secrets to free models.
 
 ## Rules for the agent

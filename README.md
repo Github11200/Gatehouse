@@ -131,10 +131,10 @@ Each race is decided inside one PostgreSQL transaction by a row lock or a unique
 
 | Race | Measure | Where |
 |---|---|---|
-| Oversell | Lock ticket-type rows in sorted id order, then recount remaining | `src/domain/inventory.ts:27`, `src/routes/orders.ts:84` |
+| Oversell | Lock ticket-type rows in sorted id order, then recount remaining | `src/domain/inventory.ts:47`, `src/routes/orders.ts:84` |
 | Lock order | event row (`FOR NO KEY UPDATE`) -> ticket types (sorted) -> orders and tickets (by id) | `src/routes/cancel.ts:28-45`, `src/routes/refunds.ts:58-64` |
-| Seat sold twice | Each seat is a row and the lock point (`FOR UPDATE OF s`); unique `(ticket_type_id, label_lower)` | `src/domain/seats.ts:14`, `src/db/schema.sql:230` |
-| Promo over-redeemed | Promo row `FOR UPDATE`; partial unique index `(promo_code_id, user_id) WHERE NOT released` | `src/domain/promo.ts:61`, `src/db/schema.sql:274` |
+| Seat sold twice | Each seat is a row and the lock point (`FOR UPDATE OF s`); unique `(ticket_type_id, label_lower)` | `src/domain/seats.ts:15`, `src/db/schema.sql:230` |
+| Promo over-redeemed | Promo row `FOR UPDATE`; partial unique index `(promo_code_id, user_id) WHERE NOT released` | `src/domain/promo.ts:63`, `src/db/schema.sql:274` |
 | Duplicate order or refund | `idempotency_keys` row per user, scope and key; a replay returns the stored response, a different body is 409 `idempotency_conflict` | `src/routes/orders.ts:43`, `src/routes/refunds.ts:48-55` |
 | Double pay or cancel | Order row `FOR UPDATE` plus a checked state transition | `src/domain/orders.ts:11-61` |
 | Transfer vs check-in, refund or a second transfer | Ticket row `FOR UPDATE`; transfer issues a new code | `src/routes/tickets.ts:48-64` |
@@ -157,8 +157,8 @@ Each race is decided inside one PostgreSQL transaction by a row lock or a unique
 | DNS pinning: delivery connects to the checked address | `src/workers/outbox.ts:62-70` |
 | Webhook bodies signed with HMAC-SHA256 over timestamp and body | `src/workers/outbox.ts:61` |
 | Strict body parsing: unknown fields rejected, malformed JSON is 400, body size limit | `src/app.ts:12,54-64`, `src/validate.ts:11` |
-| CSV export escapes formula-leading cells, including Unicode whitespace and full-width signs | `src/domain/csv.ts:104-107` |
-| Cover uploads identified by magic bytes and structure, not the client's content type | `src/domain/image.ts:3-30` |
+| CSV export escapes formula-leading cells, including Unicode whitespace and full-width signs | `src/domain/csv.ts:107` |
+| Cover uploads identified by magic bytes, not the client's content type | `src/domain/image.ts:3-7` |
 | No secrets in logs: request URL and headers are not logged; password, token, secret and card fields redacted | `src/app.ts:38-46` |
 | Pagination cursors encrypted and bound to the list that issued them | `src/pagination.ts:6-18` |
 
@@ -186,7 +186,7 @@ Results are in [docs/SECURITY_FINDINGS.md](docs/SECURITY_FINDINGS.md).
 
 Run all commands from the repository root on the Docker host.
 
-Unit and integration suite: 48 files, 628 tests, all pass. Each test file gets its own database on the `testdb` service.
+Unit and integration suite: 48 files, 630 tests, all pass. Each test file gets its own database on the `testdb` service.
 
 ```sh
 npm ci

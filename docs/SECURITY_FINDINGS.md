@@ -64,7 +64,7 @@ Deliberate calls where the spec is silent (compose default DB password, no per-I
 | scrypt wait queue unbounded | fixed: bounded at 1024 (this run) | test/auth-queue.test.ts, test/auth.test.ts |
 | Member/team mutations validated before resolving references | fixed: references resolve first | DECISIONS.md "Member add"; test/teams.test.ts "returns 404 for foreign references before denying staff, but denies malformed bodies" |
 | Event cancel could mark an expired order cancelled | fixed | test/review-inventory-regressions.test.ts "keeps expired orders expired when their event is cancelled" |
-| Cover validation accepted incomplete images | fixed | test/regressions/b8-image-structure.test.ts "rejects image signatures followed by garbage or incomplete data" |
+| Cover validation accepted incomplete images | reverted: detection is by magic bytes only; covers are only stored and served with the detected Content-Type and `X-Content-Type-Options: nosniff`, never decoded, and the spec only requires detection from contents | test/regressions/b8-image-structure.test.ts "classifies by magic bytes only"; DECISIONS.md "Cover detection" |
 | Missing Idempotency-Key masked an unpublished event's 404 | fixed | test/review-inventory-regressions.test.ts "resolves event visibility before rejecting a missing idempotency key" |
 | Promo caps above the SQL integer limit rejected | fixed | test/promo.test.ts "accepts redemption caps above the 32-bit integer limit" |
 | Unterminated CSV field hid later records | fixed | test/unit/csv.test.ts "recovers the next record after an unterminated quoted field" |

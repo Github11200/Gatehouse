@@ -15,5 +15,5 @@ curl -s -XPOST $B/api/orgs/$ORG/events/$EV/check-in -H "Authorization: Bearer $S
 
 ## Gotchas
 - The transfer response goes to the old holder, so it has no `code`. Read the new code as the new holder.
-- `transfer_closed` needs a valid ticket on a non-published event. A comp ticket from CSV import on a draft event is the easy way to get one. On a cancelled event every ticket is already void, so you get `ticket_void`.
+- `transfer_closed` needs a valid ticket on a non-published event. A comp ticket from CSV import on a draft event is the easy way to get one. On a cancelled or already started event you also get `transfer_closed` (checked before `ticket_void`), so `ticket_void` needs a published, not-started event.
 - The old code returns 404 at check-in, the same as an unknown code.

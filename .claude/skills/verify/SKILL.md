@@ -35,6 +35,7 @@ From `up` to health 200 takes about 12 s on this laptop when image layers are ca
 ## Drive
 
 ```sh
+mkdir -p /tmp/gatehouse-verify
 S=~/Desktop/code/antler-hackathon/.claude/skills/verify/walkthrough.sh
 $S main     > /tmp/gatehouse-verify/main.tsv      # default env: happy path + every error path
 ```
