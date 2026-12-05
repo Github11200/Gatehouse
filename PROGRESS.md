@@ -23,7 +23,7 @@ Read this first if you are picking up the build. Newest entries at the bottom of
 | tz | pi gpt-6.2-sol | src/domain/tz.ts | done, reviewed |
 | ssrf | pi gpt-6.2-sol | src/domain/ssrf.ts | done, reviewed |
 | csv-img | pi gpt-6.1-terra | src/domain/csv.ts, image.ts | done, reviewed |
-| orgs | pi gpt-6.2-sol | routes/orgs.ts | running |
+| orgs | pi gpt-6.2-sol | routes/orgs.ts | done, reviewed |
 | events | pi gpt-6.2-sol | routes/events.ts (no cancel) | running |
 | webhooks | pi gpt-6.2-sol | routes/webhooks.ts, workers/outbox.ts | running |
 | orders | claude opus | routes/orders.ts, domain/orders.ts, workers/expiry.ts, test/fixtures.ts | running |
@@ -41,3 +41,4 @@ Launch notes: pi needs `-ne` (extension conflict). opencode has no --model flag;
 - 10:52 scaffold committed (cedeebe): compose, schema, auth routes, 6 auth tests green.
 - 10:58 malformed-JSON precedence fix; clean compose start 16s; 9 workers launched.
 - 10:57 tz, ssrf, csv/image domain modules done + reviewed; 95 unit tests green. Claude workers were stuck on MCP prompt until now (press enter).
+- 10:58 orgs/members done + reviewed (8 tests); fixed member-add body validation order.
