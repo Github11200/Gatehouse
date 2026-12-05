@@ -2,8 +2,11 @@ import { z } from "zod";
 import { LIMITS } from "./config.js";
 import { invalid } from "./errors.js";
 
+export const MALFORMED_JSON = Symbol("malformed-json");
+
 // Parse untrusted input at the boundary. The first issue becomes a 400.
 export function parse<T extends z.ZodType>(schema: T, input: unknown): z.infer<T> {
+  if (input === MALFORMED_JSON) throw invalid("Malformed JSON body");
   const r = schema.safeParse(input ?? {});
   if (!r.success) {
     const issue = r.error.issues[0];

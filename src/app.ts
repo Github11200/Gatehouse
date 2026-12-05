@@ -3,6 +3,7 @@ import multipart from "@fastify/multipart";
 import { LIMITS } from "./config.js";
 import type { Ctx } from "./context.js";
 import { ApiError, errorBody } from "./errors.js";
+import { MALFORMED_JSON } from "./validate.js";
 import { registerRoutes } from "./routes/index.js";
 
 export async function buildApp(ctx: Ctx, opts: { logger?: boolean } = {}): Promise<FastifyInstance> {
@@ -19,7 +20,8 @@ export async function buildApp(ctx: Ctx, opts: { logger?: boolean } = {}): Promi
       : false,
   });
 
-  // Empty JSON bodies (e.g. POST /publish with a JSON content type) parse as undefined.
+  // Empty JSON bodies parse as undefined. Malformed JSON becomes a marker that
+  // parse() rejects, so 401/404/403 checks still run first (spec error precedence).
   app.removeContentTypeParser("application/json");
   app.addContentTypeParser("application/json", { parseAs: "string" }, (_req, body, done) => {
     const text = body as string;
@@ -27,9 +29,11 @@ export async function buildApp(ctx: Ctx, opts: { logger?: boolean } = {}): Promi
     try {
       done(null, JSON.parse(text));
     } catch {
-      done(new ApiError("validation_error", "Malformed JSON body"), undefined);
+      done(null, MALFORMED_JSON);
     }
   });
+
+  app.addContentTypeParser("*", { parseAs: "buffer" }, (_req, _body, done) => done(null, MALFORMED_JSON));
 
   await app.register(multipart, {
     limits: { fileSize: LIMITS.coverMaxBytes, files: 1, fields: 10, fieldSize: 1024, parts: 12 },
