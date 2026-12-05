@@ -88,7 +88,7 @@ State: ready to submit. Only the submission email is pending (ACCEPTANCE.md M3).
 | Check | Result |
 |---|---|
 | `npm run typecheck` | clean |
-| `npx vitest run` (non-live) | 48 files, 607 tests, all pass (was 40 files / 294) |
+| `npx vitest run` (non-live) | 48 files, 627 tests, all pass (was 40 files / 294) |
 | New edge suites | edge-auth 29, edge-precedence 32, edge-teams 39, edge-money 39, edge-promo 36, edge-seats 38, edge-transfers 27, edge-io 71 |
 | Live, clean `docker compose up` (`RUN_LIVE=1 BASE_URL=http://localhost:8080`) | test/e2e 43/43, test/live-concurrency 8/8, test/fuzz 1/1 |
 | Verify walkthrough (`.claude/skills/verify/walkthrough.sh main\|expiry\|webhook`) | 154/154, 11/11, 21/21 |

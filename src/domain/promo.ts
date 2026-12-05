@@ -50,10 +50,10 @@ export async function promoRedemptions(c: Client, promoId: string): Promise<numb
   return row!.count;
 }
 
-// Call in the order-creation transaction after locking ticket types, before inserting the order.
-// Every concurrent redemption of this code queues on this row, so the count is checked fresh.
-export async function lockAndCheckPromo(
-  c: Client, eventId: string, code: string, userId: string, ticketTypeIds: string[],
+// Call in the order-creation transaction after locking ticket types.
+// Keep invalid-input checks separate from redemption conflicts for error precedence.
+export async function lockAndValidatePromo(
+  c: Client, eventId: string, code: string, ticketTypeIds: string[],
 ): Promise<PromoCodeRow> {
   const invalid = () => new ApiError("invalid_promo_code", "Invalid promo code");
   if (!LIMITS.promoCodePattern.test(code)) throw invalid();
@@ -69,6 +69,12 @@ export async function lockAndCheckPromo(
       (promo.ticket_type_ids.length > 0 && !ticketTypeIds.some((id) => promo.ticket_type_ids.includes(id)))) {
     throw invalid();
   }
+  return promo;
+}
+
+// Call with the promo row still locked, after every 400 check for the order.
+// Concurrent redemptions queue on that lock, so these counts are checked fresh.
+export async function checkPromoRedemptions(c: Client, promo: PromoCodeRow, userId: string): Promise<void> {
   await releaseExpiredPromoRedemptions(c, promo.id);
   const { rows: [used] } = await c.query(
     "SELECT 1 FROM promo_redemptions WHERE promo_code_id = $1 AND user_id = $2 AND NOT released",
@@ -78,7 +84,6 @@ export async function lockAndCheckPromo(
   if (promo.max_redemptions !== null && await promoRedemptions(c, promo.id) >= promo.max_redemptions) {
     throw new ApiError("promo_code_exhausted", "Promo code exhausted");
   }
-  return promo;
 }
 
 export function promoDiscount(promo: PromoCodeRow, ticketTypeId: string, priceCents: number): number {

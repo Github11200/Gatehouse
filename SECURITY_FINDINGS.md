@@ -1,3 +1,85 @@
+# Security and correctness findings — current summary (final test, 2026-12-05)
+
+Scope: the working tree (`main` plus uncommitted final-test fixes), tested from a clean `docker compose up` and with the integration suite. **No critical or high finding is open.** The medium and two lows found in this round are fixed too; only harness-config items from AgentShield stay open. Earlier rounds are kept below as history.
+
+## What was run
+
+| Tool / pass | Scope | Result |
+|---|---|---|
+| `npx vitest run` (non-live) | 48 files, 627 tests | all pass |
+| Live suites, clean stack, `RUN_LIVE=1 BASE_URL=http://localhost:8080` | test/e2e, test/live-concurrency, test/fuzz | 43/43, 8/8, 1/1 |
+| Verify walkthrough (`.claude/skills/verify/walkthrough.sh`) | main, expiry, webhook | 154/154, 11/11, 21/21 |
+| Edge suites (8 new files, 311 tests) | auth, precedence, teams, money, promo, seats, transfers, I/O | all pass after the fixes below |
+| Interrogate adversaries (access/transfers, money/seats) | 29 probe tests | 24 pass; 5 failures, 2 root causes (fixed item 2 and open item 1 below) |
+| Semgrep (p/default, typescript, nodejsscan, owasp-top-ten, secrets) | `src/`, tests | 0 real; 2 false positives (`src/domain/tz.ts:12` regex DoS, `src/routes/orders.ts:202` timing) |
+| CodeQL javascript-security-extended | 92 JS/TS files | 2 alerts, both test-only false positives (`test/fuzz.test.ts` js/file-access-to-http) |
+| OSV-Scanner; `npm audit` | 181 packages | 0 vulnerabilities |
+| gitleaks + TruffleHog | history and tree | 0 real (alg:none JWT fuzz fixture, example.com URLs in tests and docs) |
+| Trivy image / config / fs | runtime image, Dockerfile, compose, repo | 0 vulns, 0 secrets; 1 misconfig: DS-0026 no Dockerfile `HEALTHCHECK` (compose defines one) |
+| AgentShield (`npx ecc-agentshield scan`) | harness config | grade B 79/100: 0 critical, 0 high, 20 medium, 3 low. All harness config (no permissions block in `settings.local.json`, prompt-defence wording in `.claude/agents/*`); none in the app |
+| ZAP active, Nuclei (tagged run; `-as` hit its 10-min cap), SecLists + test/fuzz-payloads fuzz | live stack, every SPEC, Addendum A and B route | ~15.2k ZAP requests, 59,562 fuzz requests: 0 5xx, 0 stack or SQL text, 0 responses over 5 s, 0/34 cross-tenant 2xx, no secrets in logs. 0 real findings; false positives: ZAP path traversal on a valid promo code string, ZAP JSON "persistent XSS" (JSON with nosniff), Nuclei missing browser headers (info) |
+| Snyk; Schemathesis | — | skipped: no Snyk CLI or token; no OpenAPI file |
+
+## Fixed in this run (each has a regression test)
+
+| # | Severity | Finding | File | Spec | Evidence |
+|---|---|---|---|---|---|
+| 1 | critical | 50 concurrent registrations got 429 `rate_limited`: the scrypt queue allowed 16 active + 32 waiting. Raised the wait bound to 1024; aborted requests leave the queue. | `src/auth.ts` (ScryptQueue), `src/config.ts` `scryptMaxQueued` | Non-functional: 50 concurrent clients | test/auth.test.ts "accepts 100 concurrent registrations without rate limiting them" (429 on the old value) |
+| 2 | high | Plain staff got 404 instead of 403 on `DELETE .../webhooks/{id}` and `GET .../deliveries` (regression from 390857a). Order is now: missing webhook 404, plain staff 403, lead on another user's webhook 404. | `src/routes/webhooks.ts` `requireWebhookOwner` | "A member forbidden from an action in their own org gets 403" | test/webhooks.test.ts, test/edge-precedence.test.ts, test/e2e/black-box-contract.test.ts |
+| 3 | high | An earlier uncommitted fix skipped the refund ledger entry and `order.refunded` for any 0-amount refund, including an owner refund of a price-0 ticket whose fee is kept. Narrowed to: only an event cancel of a free order skips them. | `src/domain/refunds.ts` `movesMoney` | Each refund writes one ledger entry and fires `order.refunded` | test/fees-tax.test.ts "still writes a refund ledger entry when refunding a price-0 ticket whose fee is kept"; test/cancel.test.ts free-order cancel |
+| 4 | low | CSV export formula guard missed formulas after Unicode whitespace (NBSP, ideographic space, `\v`, `\f`). | `src/domain/csv.ts` `toCsv` | CSV export must be formula-injection safe | test/unit/csv.test.ts "escapes a formula hidden behind Unicode whitespace"; test/edge-io.test.ts |
+| 5 | low | `.env` was not in `.gitignore` / `.dockerignore` (never tracked, never in the image). | `.gitignore`, `.dockerignore` | No secrets in the repo | `git ls-files` |
+| 6 | hardening | Runtime image keeps npm/npx (24 CVEs in npm's bundled tar/glob/minimatch, not reachable). Removed; GCM `authTagLength: 16` made explicit. | `Dockerfile`, `src/pagination.ts` | — | Trivy image: 24 CVEs to 0 |
+
+## Fixed after the docs pass (pi fixer; regression tests in test/edge-precedence.test.ts)
+
+All 400 checks for an order (seat labels on every line, promo validity) now run before any 409, under the same row locks (`src/routes/orders.ts`, `src/domain/seats.ts` `lockAndValidateSeats`, `src/domain/promo.ts` `lockAndValidatePromo` / `checkPromoRedemptions`). Path ids of any length reach the handlers, so 401/404 come first (`src/app.ts` `maxParamLength`). An empty JSON body on PATCH is 400 `validation_error`; body-less POST routes are unchanged (`src/app.ts`). Verified: typecheck clean, `npx vitest run` 48 files / 627 tests, live e2e + concurrency + fuzz 52/52 and walkthrough 154/154 on a clean `docker compose up`.
+
+| Severity | Finding | File:line | Spec | Evidence |
+|---|---|---|---|---|
+| medium (fixed) | `createOrder` runs its 409 checks (`sales_closed`, `seat_unavailable`, `sold_out`) before some 400 checks (`invalid_promo_code`, an unknown seat label on a later line). Only matters when one request has both kinds of problem. | `src/routes/orders.ts:97-108`, `src/domain/seats.ts:17-19` | SPEC.md: "return the first that applies in this order: 401, 404, 403, 400, then 409" | Interrogate money/seats probes: sold-out type + bad promo gives 409 `sold_out` (expected 400); held seat + bad promo gives 409 `seat_unavailable`; held seat on line 1 + unknown seat on line 2 gives 409 |
+| low (fixed) | A path id longer than 100 characters returns 400 `validation_error` before the 401 and 404 checks (Fastify `maxParamLength`). | `src/app.ts:14-21` | Error precedence | `GET /api/tickets/{101 chars}` without a token gives 400 (expected 401) |
+| low (fixed) | `PATCH` with `Content-Type: application/json` and an empty body is treated as an empty patch (200), not malformed JSON. | `src/app.ts:56` | Malformed JSON is 400 | Lead probe |
+
+## Open
+
+| Severity | Finding | File:line | Spec | Evidence |
+|---|---|---|---|---|
+| low | AgentShield harness mediums (above). | `.claude/settings.local.json`, `.claude/agents/*` | — | `npx ecc-agentshield scan` |
+
+Deliberate calls where the spec is silent (compose default DB password, no per-IP login throttle, webhook at-least-once, email-ownership code exposure, and others) are in DECISIONS.md and not repeated here.
+
+## Earlier reviews folded in
+
+`REVIEW_FINDINGS.md` (correctness review of Addendum B) and `SECURITY-REVIEW.md` (final security review of the base app) were removed after this merge. Their status at this run:
+
+| Earlier finding | Status | Evidence |
+|---|---|---|
+| Committed clone lacked promo, seat-map and transfer routes | fixed: registered in `src/routes/index.ts` (commit 390857a) | test/promo, test/seats, test/transfers; live e2e |
+| Waitlist promotion stopped after sales close | fixed | test/review-inventory-regressions.test.ts "promotes a waiter after sales close" |
+| Expired holds kept promo redemptions until the sweep | fixed: `releaseExpiredPromoRedemptions` | test/promo.test.ts "releases an expired redemption so the same buyer can use its code again" |
+| CSV import could take an expired hold ahead of the waitlist | fixed | test/review-inventory-regressions.test.ts "preserves waitlist priority for expired inventory in imports and seat maps" |
+| Transferred ticket kept the previous holder's name | fixed | test/review-findings.test.ts "updates the transferred ticket holder name for registered recipients" |
+| Concurrent login decisions not atomic per email | fixed: Postgres `login_failures` + per-email advisory lock (`src/routes/auth.ts:97`) | test/auth.test.ts, test/edge-auth.test.ts |
+| scrypt wait queue unbounded | fixed: bounded at 1024 (this run) | test/auth-queue.test.ts, test/auth.test.ts |
+| Member/team mutations validated before resolving references | fixed: references resolve first | DECISIONS.md "Member add"; test/teams.test.ts "returns 404 for foreign references before denying staff, but denies malformed bodies" |
+| Event cancel could mark an expired order cancelled | fixed | test/review-inventory-regressions.test.ts "keeps expired orders expired when their event is cancelled" |
+| Cover validation accepted incomplete images | fixed | test/regressions/b8-image-structure.test.ts "rejects image signatures followed by garbage or incomplete data" |
+| Missing Idempotency-Key masked an unpublished event's 404 | fixed | test/review-inventory-regressions.test.ts "resolves event visibility before rejecting a missing idempotency key" |
+| Promo caps above the SQL integer limit rejected | fixed | test/promo.test.ts "accepts redemption caps above the 32-bit integer limit" |
+| Unterminated CSV field hid later records | fixed | test/unit/csv.test.ts "recovers the next record after an unterminated quoted field" |
+| Webhook dispatch waited for the slowest delivery | fixed | test/webhooks.test.ts "delivers a newly due job while an earlier receiver is still responding" |
+| Webhook routes: missing vs forbidden for non-lead staff | by design: 403 for staff is what the spec requires | DECISIONS.md "Webhook route permissions" |
+| Seat map showed waitlist-priority seats as available | fixed: shown as `held` while anyone waits | test/review-inventory-regressions.test.ts (seat maps) |
+| README black-box command selected no tests | fixed: README uses `RUN_LIVE=1 BASE_URL=...` | README.md |
+| SSRF: IPv4 embedded in IPv6 (mapped, NAT64, 6to4) | fixed | test/unit/ssrf.test.ts |
+| Login failure map could exhaust memory | superseded: failures now in Postgres, not memory | test/auth.test.ts |
+| NUL in a path id returned 500 | fixed: 404 | test/security.test.ts |
+
+---
+
+# History — earlier rounds (superseded by the summary above)
+
 # Action items — what actually needs fixing (2026-12-05)
 
 Across all scan rounds (lead code read, Semgrep, CodeQL, OSV, Trivy, gitleaks, TruffleHog, Nuclei, ZAP, sqlmap, ffuf, AgentShield, live fuzz). **Nothing is critical or high in the running app, and nothing blocks the 6pm freeze.**

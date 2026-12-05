@@ -149,7 +149,7 @@ Scanner results for this build (Semgrep, CodeQL, OSV-Scanner, npm audit, gitleak
 
 Run all commands from the repository root on the Docker host.
 
-Unit and integration suite: 48 files, 607 tests, all pass. Each test file gets its own database on the `testdb` service.
+Unit and integration suite: 48 files, 627 tests, all pass. Each test file gets its own database on the `testdb` service.
 
 ```sh
 npm ci
@@ -203,9 +203,6 @@ Every route is under the 500 ms target. The hot-type case queues on one ticket-t
 
 ## Known limitations
 
-- Order creation runs its 409 checks (`sales_closed`, `seat_unavailable`, `sold_out`) before some 400 checks (`invalid_promo_code`, an unknown seat label on a later line). This matters only when one request has both kinds of problem. `src/routes/orders.ts:96-108`, `src/domain/seats.ts:6-21`.
-- A path id longer than 100 characters returns 400 before the 401 or 404 checks.
-- PATCH with `Content-Type: application/json` and an empty body is treated as an empty patch (200).
 - Webhook delivery is at least once across a crash. Receivers should deduplicate by event id. Delivery stops after 5 attempts.
 - Concurrent orders on one ticket type queue on its row lock (p95 403.56 ms at 50 workers).
 - Payments are mocked. Only the documented test card numbers work.

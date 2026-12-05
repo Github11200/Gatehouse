@@ -67,6 +67,14 @@ describe("error precedence 401 > 404 > 403 > 400 > 409", () => {
     }
   });
 
+  it.each([101, 5000, 12000])("over-long path ids (%i chars) use normal auth and resource precedence", async (length) => {
+    const id = "x".repeat(length);
+    expectError(await t.api("GET", `/api/tickets/${id}`), 401, "unauthenticated");
+    expectError(await t.api("GET", `/api/tickets/${id}`, { token: w.buyer.token }), 404, "not_found");
+    expectError(await t.api("GET", `/api/events/${id}`), 404, "not_found");
+    expectError(await t.api("GET", `/api/events/${id}`, { token: w.buyer.token }), 404, "not_found");
+  });
+
   it("orgs/members: outsider 404 > staff 403 > owner 400 > 409", async () => {
     const path = `${w.org}/members`;
     expectError(await t.api("POST", path, { token: w.outsider.token, body: { email: 5 } }), 404, "not_found");
@@ -129,6 +137,96 @@ describe("error precedence 401 > 404 > 403 > 400 > 409", () => {
     expect((await t.api("POST", `/api/orgs/${orgId}/events/${eventId}/cancel`, { token: owner.token })).status).toBe(200);
     // SPEC: "A draft, cancelled or unknown event returns 404."
     expectError(await order(t, w.buyer.token, eventId, [{ ticket_type_id: tt.id, quantity: -1 }]), 404, "not_found");
+  });
+
+  it.each(["unknown", "inactive", "future", "expired", "not applicable"])("orders create: %s promo (400) outranks sold_out (409)", async (kind) => {
+    const { owner, orgId, eventId, ticketTypes: [tt, other] } = await setupEvent(t, [{ quantity: 1 }, {}]);
+    await buyTickets(t, owner.token, eventId, tt.id);
+    if (kind !== "unknown") {
+      const promo = await t.api("POST", `/api/orgs/${orgId}/events/${eventId}/promo-codes`, {
+        token: owner.token, body: {
+          code: "BAD-PROMO", discount_type: "percent", discount_value: 10,
+          ...(kind === "inactive" ? { active: false } : {}),
+          ...(kind === "future" ? { starts_at: "2090-01-01T00:00:00Z" } : {}),
+          ...(kind === "expired" ? { ends_at: "2000-01-01T00:00:00Z" } : {}),
+          ...(kind === "not applicable" ? { ticket_type_ids: [other.id] } : {}),
+        },
+      });
+      expect(promo.status).toBe(201);
+    }
+    expectError(await t.api("POST", `/api/events/${eventId}/orders`, {
+      token: w.buyer.token, headers: { "idempotency-key": "bad-promo-sold-out" },
+      body: { items: [{ ticket_type_id: tt.id, quantity: 1 }], promo_code: "BAD-PROMO" },
+    }), 400, "invalid_promo_code");
+  });
+
+  it("orders create: invalid promo (400) outranks seat_unavailable (409)", async () => {
+    const seated = await t.api("POST", `${w.event}/ticket-types`, {
+      token: w.owner.token, body: { name: "Promo seats", price_cents: 100, seats: ["A1", "A2"] },
+    });
+    expect(seated.status).toBe(201);
+    const items = [{ ticket_type_id: seated.body.ticket_type.id, seats: ["A1"] }];
+    expect((await t.api("POST", `/api/events/${w.eventId}/orders`, {
+      token: w.owner.token, headers: { "idempotency-key": "hold-promo-seat" }, body: { items },
+    })).status).toBe(201);
+    expectError(await t.api("POST", `/api/events/${w.eventId}/orders`, {
+      token: w.buyer.token, headers: { "idempotency-key": "bad-promo-seat" }, body: { items, promo_code: "NOPE-NOPE" },
+    }), 400, "invalid_promo_code");
+  });
+
+  it("orders create: unknown seat on a later line (400) outranks seat_unavailable on an earlier line (409)", async () => {
+    const types = [];
+    for (const name of ["First", "Second"]) {
+      const r = await t.api("POST", `${w.event}/ticket-types`, {
+        token: w.owner.token, body: { name, price_cents: 100, seats: ["A1"] },
+      });
+      expect(r.status).toBe(201);
+      types.push(r.body.ticket_type);
+    }
+    types.sort((a, b) => a.id < b.id ? -1 : 1);
+    expect((await t.api("POST", `/api/events/${w.eventId}/orders`, {
+      token: w.owner.token, headers: { "idempotency-key": "hold-first-line" },
+      body: { items: [{ ticket_type_id: types[0].id, seats: ["A1"] }] },
+    })).status).toBe(201);
+    expectError(await t.api("POST", `/api/events/${w.eventId}/orders`, {
+      token: w.buyer.token, headers: { "idempotency-key": "unknown-later-line" },
+      body: { items: [{ ticket_type_id: types[0].id, seats: ["A1"] }, { ticket_type_id: types[1].id, seats: ["ZZ9"] }] },
+    }), 400, "validation_error");
+  });
+
+  it.each(["promo", "seat", "shape"])("orders create: invalid %s (400) outranks sales_closed (409)", async (kind) => {
+    const { owner, orgId, eventId } = await setupEvent(t);
+    const seated = await t.api("POST", `/api/orgs/${orgId}/events/${eventId}/ticket-types`, {
+      token: owner.token, body: { name: "Closed seats", price_cents: 100, seats: ["A1"], sales_end: "2000-01-01T00:00:00Z" },
+    });
+    expect(seated.status).toBe(201);
+    expectError(await t.api("POST", `/api/events/${eventId}/orders`, {
+      token: w.buyer.token, headers: { "idempotency-key": `closed-${kind}` },
+      body: {
+        items: [{ ticket_type_id: seated.body.ticket_type.id, ...(kind === "shape" ? { quantity: 1 } : { seats: [kind === "seat" ? "ZZ9" : "A1"] }) }],
+        ...(kind === "promo" ? { promo_code: "NOPE-NOPE" } : {}),
+      },
+    }), 400, kind === "promo" ? "invalid_promo_code" : "validation_error");
+  });
+
+  it.each(["already used", "exhausted"])("orders create: unknown seat (400) outranks promo %s (409)", async (kind) => {
+    const { owner, orgId, eventId, ticketTypes: [tt] } = await setupEvent(t);
+    const path = `/api/orgs/${orgId}/events/${eventId}`;
+    expect((await t.api("POST", `${path}/promo-codes`, {
+      token: owner.token, body: { code: "ONE-USE", discount_type: "percent", discount_value: 10, max_redemptions: 1 },
+    })).status).toBe(201);
+    expect((await t.api("POST", `/api/events/${eventId}/orders`, {
+      token: owner.token, headers: { "idempotency-key": "use-promo" },
+      body: { items: [{ ticket_type_id: tt.id, quantity: 1 }], promo_code: "ONE-USE" },
+    })).status).toBe(201);
+    const seated = await t.api("POST", `${path}/ticket-types`, {
+      token: owner.token, body: { name: "Unknown seat", price_cents: 100, seats: ["A1"] },
+    });
+    expect(seated.status).toBe(201);
+    expectError(await t.api("POST", `/api/events/${eventId}/orders`, {
+      token: kind === "already used" ? owner.token : w.buyer.token, headers: { "idempotency-key": "unknown-seat-used-promo" },
+      body: { items: [{ ticket_type_id: seated.body.ticket_type.id, seats: ["ZZ9"] }], promo_code: "ONE-USE" },
+    }), 400, "validation_error");
   });
 
   it("orders pay/cancel: stranger/uncovered 404 > org staff 403 > buyer 400 > invalid_order_state 409", async () => {
@@ -280,6 +378,42 @@ describe("malformed input never yields a 5xx", () => {
       ["POST", `/api/tickets/${w.paid.tickets[1].id}/transfer`],
       ["POST", `/api/events/${w.eventId}/ticket-types/${w.tt.id}/waitlist`],
     ];
+  });
+
+  it.each(["", " \t\n"])("empty JSON PATCH body %j is 400 on every PATCH route", async (body) => {
+    const failures: string[] = [];
+    for (const [method, path] of routes.filter(([method]) => method === "PATCH")) {
+      const res = await t.api(method, path, {
+        token: w.owner.token, body, headers: { "content-type": "application/json" },
+      });
+      if (res.status !== 400 || res.body?.error?.code !== "validation_error") {
+        failures.push(`${method} ${path} -> ${res.status} ${JSON.stringify(res.body)}`);
+      }
+    }
+    expect(failures).toEqual([]);
+  });
+
+  it("empty JSON PATCH body still resolves 401, 404 and 403 first; explicit {} remains valid", async () => {
+    const opts = { body: "", headers: { "content-type": "application/json" } };
+    expectError(await t.api("PATCH", w.event, opts), 401, "unauthenticated");
+    expectError(await t.api("PATCH", `${w.org}/events/${MISSING}`, { ...opts, token: w.owner.token }), 404, "not_found");
+    expectError(await t.api("PATCH", `${w.org}/teams/${w.teamId}`, { ...opts, token: w.staff.token }), 403, "forbidden");
+    expect((await t.api("PATCH", w.event, { token: w.owner.token, body: {} })).status).toBe(200);
+  });
+
+  it.each(["", " \t\n"])("body-less POST routes still accept empty JSON body %j", async (body) => {
+    const owner = await register(t);
+    const orgId = await createOrg(t, owner.token);
+    const { eventId, ticketTypes: [tt] } = await createEvent(t, owner.token, orgId, [{ quantity: 1 }], false);
+    const event = `/api/orgs/${orgId}/events/${eventId}`;
+    const opts = { token: owner.token, body, headers: { "content-type": "application/json" } };
+    expect((await t.api("POST", `${event}/publish`, opts)).status).toBe(200);
+    const pending = await order(t, owner.token, eventId, [{ ticket_type_id: tt.id, quantity: 1 }]);
+    expect(pending.status).toBe(201);
+    expect((await t.api("POST", `/api/events/${eventId}/ticket-types/${tt.id}/waitlist`, opts)).status).toBe(201);
+    expect((await t.api("POST", `/api/orders/${pending.body.order.id}/cancel`, opts)).status).toBe(200);
+    expect((await t.api("POST", `${event}/cancel`, opts)).status).toBe(200);
+    expect((await t.api("POST", "/api/auth/logout", opts)).status).toBe(204);
   });
 
   const big = "x".repeat(1_048_576);

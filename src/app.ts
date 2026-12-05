@@ -11,6 +11,8 @@ export async function buildApp(ctx: Ctx, opts: { logger?: boolean; stream?: Writ
   const app = Fastify({
     bodyLimit: LIMITS.jsonBodyMaxBytes,
     trustProxy: false,
+    // Let route handlers apply auth/404 precedence; Node still bounds request headers.
+    routerOptions: { maxParamLength: Number.MAX_SAFE_INTEGER },
     frameworkErrors: (_err, _req, reply) => {
       reply.raw.writeHead(400, {
         "Content-Type": "application/json; charset=utf-8",
@@ -48,12 +50,12 @@ export async function buildApp(ctx: Ctx, opts: { logger?: boolean; stream?: Writ
       : false,
   });
 
-  // Empty JSON bodies parse as undefined. Malformed JSON becomes a marker that
-  // parse() rejects, so 401/404/403 checks still run first (spec error precedence).
+  // Empty JSON remains valid for body-less routes, but not for PATCH.
+  // Defer malformed JSON to parse() so 401/404/403 checks still run first.
   app.removeContentTypeParser("application/json");
-  app.addContentTypeParser("application/json", { parseAs: "string" }, (_req, body, done) => {
+  app.addContentTypeParser("application/json", { parseAs: "string" }, (req, body, done) => {
     const text = body as string;
-    if (text.trim() === "") return done(null, undefined);
+    if (text.trim() === "") return done(null, req.method === "PATCH" ? MALFORMED_JSON : undefined);
     try {
       done(null, JSON.parse(text));
     } catch {

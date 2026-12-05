@@ -10,8 +10,8 @@ import {
   assertTransition, issueTickets, loadItems, lockOrder, noNul, presentOrderView, presentTickets,
   loadTickets, orderPromoCode, visibleOrder,
 } from "../domain/orders.js";
-import { insertPromoRedemption, lockAndCheckPromo, promoDiscount, releasePromoRedemption } from "../domain/promo.js";
-import { checkSeatsAvailable, holdSeats, releaseOrderSeats } from "../domain/seats.js";
+import { checkPromoRedemptions, insertPromoRedemption, lockAndValidatePromo, promoDiscount, releasePromoRedemption } from "../domain/promo.js";
+import { lockAndValidateSeats, holdSeats, releaseOrderSeats } from "../domain/seats.js";
 import { promoteWaitlist, waitlistCount } from "../domain/waitlist.js";
 import { canCoverTeam, loadTeamAccess, withTeamRead } from "../domain/teams.js";
 import { ApiError, forbidden, invalid, notFound } from "../errors.js";
@@ -91,13 +91,16 @@ async function createOrder(ctx: Ctx, c: Client, eventId: string, lines: Line[], 
   );
   const byId = new Map(types.rows.map((t) => [t.id, t]));
   if (lines.some((l) => byId.get(l.ticket_type_id)?.seated !== Boolean(l.seats))) throw invalid("Seats required for seated types; quantity required for unseated types");
+  // Resolve all 400s for the whole request before any 409, retaining the row locks.
+  const seatsAvailable = await lockAndValidateSeats(c, lines);
+  const promo = promoCode === undefined ? null : await lockAndValidatePromo(c, eventId, promoCode, ids);
   const now = new Date();
   for (const t of types.rows) {
     if ((t.sales_start && now < t.sales_start) || (t.sales_end && now >= t.sales_end) || now >= event.starts_at) {
       throw new ApiError("sales_closed", "Ticket sales are closed");
     }
   }
-  await checkSeatsAvailable(c, lines);
+  if (!seatsAvailable) throw new ApiError("seat_unavailable", "Seat is not available");
   const remaining = await remainingByType(c, ids);
   for (const l of lines) {
     if ((!l.seats && l.quantity > (remaining.get(l.ticket_type_id) ?? 0)) || (await waitlistCount(c, l.ticket_type_id)) > 0) {
@@ -105,7 +108,7 @@ async function createOrder(ctx: Ctx, c: Client, eventId: string, lines: Line[], 
     }
   }
 
-  const promo = promoCode === undefined ? null : await lockAndCheckPromo(c, eventId, promoCode, user.id, ids);
+  if (promo) await checkPromoRedemptions(c, promo, user.id);
   const items: OrderItemRow[] = lines.map((l) => {
     const t = byId.get(l.ticket_type_id)!;
     const unit = priceUnit({

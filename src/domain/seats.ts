@@ -1,9 +1,10 @@
 import type { Client } from "../db/pool.js";
-import { ApiError, invalid } from "../errors.js";
+import { invalid } from "../errors.js";
 
-// Call after locking ticket types. Expired holds are treated as free immediately,
-// even if the sweeper has not yet updated the old order.
-export async function checkSeatsAvailable(c: Client, lines: { ticket_type_id: string; seats?: string[] }[]): Promise<void> {
+// Call after locking ticket types. Validate every label before reporting availability.
+// Expired holds are free immediately, even before the sweeper updates the old order.
+export async function lockAndValidateSeats(c: Client, lines: { ticket_type_id: string; seats?: string[] }[]): Promise<boolean> {
+  let available = true;
   for (const line of lines) {
     if (!line.seats) continue;
     const labels = line.seats.map((seat) => seat.toLowerCase());
@@ -16,9 +17,10 @@ export async function checkSeatsAvailable(c: Client, lines: { ticket_type_id: st
     );
     if (found.rows.length !== labels.length) throw invalid("Unknown seat");
     if (found.rows.some((s) => s.status !== "available" && !(s.status === "held" && s.expired))) {
-      throw new ApiError("seat_unavailable", "Seat is not available");
+      available = false;
     }
   }
+  return available;
 }
 
 // Call only after locking the available seats for these lines.
