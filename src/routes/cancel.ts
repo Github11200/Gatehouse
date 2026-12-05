@@ -6,6 +6,7 @@ import { tx } from "../db/pool.js";
 import { lockTicketTypes } from "../domain/inventory.js";
 import { assertTransition, loadItems, noNul } from "../domain/orders.js";
 import { refundTickets } from "../domain/refunds.js";
+import { canCoverTeam, loadTeamAccess } from "../domain/teams.js";
 import { ApiError, forbidden, notFound } from "../errors.js";
 import { presentEvent, type EventRow, type OrderRow, type TicketRow } from "../present.js";
 import { parse } from "../validate.js";
@@ -24,7 +25,8 @@ export function cancelRoutes(app: FastifyInstance, ctx: Ctx): void {
       const { rows: [event] } = await c.query<EventRow>(
         "SELECT * FROM events WHERE id = $1 AND org_id = $2 FOR NO KEY UPDATE", [eventId, orgId],
       );
-      if (!event) throw notFound("Event");
+      const access = await loadTeamAccess(c, orgId, user.id);
+      if (!event || !canCoverTeam(access, event.team_id)) throw notFound("Event");
       if (role !== "owner") throw forbidden();
       parse(EmptyBody, req.body);
       if (event.status === "cancelled") throw new ApiError("event_cancelled");
@@ -62,7 +64,7 @@ export function cancelRoutes(app: FastifyInstance, ctx: Ctx): void {
         "UPDATE events SET status = 'cancelled', updated_at = clock_timestamp() WHERE id = $1 RETURNING *", [eventId],
       );
       const body = { event: presentEvent(cancelled!) };
-      await emitWebhook(c, orgId, "event.cancelled", body);
+      await emitWebhook(c, orgId, eventId, "event.cancelled", body);
       return body;
     });
   });

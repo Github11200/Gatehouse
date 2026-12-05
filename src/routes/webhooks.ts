@@ -1,10 +1,11 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { requireMember, requireOwner, requireUser } from "../auth.js";
+import { requireUser } from "../auth.js";
 import { WEBHOOK_EVENT_TYPES } from "../config.js";
 import type { Ctx } from "../context.js";
 import { tx, type Client } from "../db/pool.js";
 import { parseWebhookUrl, resolveSafe } from "../domain/ssrf.js";
+import { loadTeamAccess, lockTeamOrg } from "../domain/teams.js";
 import { forbidden, notFound } from "../errors.js";
 import { newId, newSecret } from "../ids.js";
 import { parsePage, toPage } from "../pagination.js";
@@ -29,10 +30,11 @@ const presentDelivery = (row: DeliveryRow) => ({
 });
 
 async function requireWebhookOwner(c: Client, { orgId, webhookId }: WebhookParams, userId: string): Promise<void> {
-  const role = await requireMember(c, orgId, userId);
-  const hook = await c.query("SELECT 1 FROM webhooks WHERE org_id = $1 AND id = $2 AND deleted_at IS NULL", [orgId, webhookId]);
+  const access = await loadTeamAccess(c, orgId, userId);
+  const hook = await c.query<{ lead_user_id: string | null }>("SELECT lead_user_id FROM webhooks WHERE org_id = $1 AND id = $2 AND deleted_at IS NULL", [orgId, webhookId]);
   if (!hook.rowCount) throw notFound("Webhook");
-  if (role !== "owner") throw forbidden();
+  if (access.role !== "owner" && access.leadTeamIds.length === 0) throw forbidden();
+  if (access.role !== "owner" && hook.rows[0]!.lead_user_id !== userId) throw notFound("Webhook");
 }
 
 export function webhooksRoutes(app: FastifyInstance, ctx: Ctx): void {
@@ -42,16 +44,20 @@ export function webhooksRoutes(app: FastifyInstance, ctx: Ctx): void {
   app.post<{ Params: OrgParams }>(base, async (req, reply) => {
     const user = await requireUser(ctx, req);
     const { orgId } = req.params;
-    await requireOwner(ctx.db, orgId, user.id);
+    const access = await loadTeamAccess(ctx.db, orgId, user.id);
+    if (access.role !== "owner" && access.leadTeamIds.length === 0) throw forbidden();
     const body = parse(CreateWebhook, req.body);
     const url = parseWebhookUrl(body.url);
     await resolveSafe(url.hostname, ctx.config.webhookAllowedHosts);
     const secret = newSecret();
     const row = await tx(ctx.db, async (c) => {
+      await lockTeamOrg(c, orgId);
+      const current = await loadTeamAccess(c, orgId, user.id);
+      if (current.role !== "owner" && current.leadTeamIds.length === 0) throw forbidden();
       const result = await c.query<WebhookRow>(
-        `INSERT INTO webhooks (id, org_id, url, events, secret) VALUES ($1, $2, $3, $4, $5)
+        `INSERT INTO webhooks (id, org_id, url, events, secret, lead_user_id) VALUES ($1, $2, $3, $4, $5, $6)
          RETURNING id, url, events, created_at, seq`,
-        [newId("wh"), orgId, body.url, [...new Set(body.events)], secret],
+        [newId("wh"), orgId, body.url, [...new Set(body.events)], secret, current.role === "owner" ? null : user.id],
       );
       return result.rows[0]!;
     });
@@ -61,13 +67,14 @@ export function webhooksRoutes(app: FastifyInstance, ctx: Ctx): void {
   app.get<{ Params: OrgParams }>(base, async (req) => {
     const user = await requireUser(ctx, req);
     const { orgId } = req.params;
-    await requireOwner(ctx.db, orgId, user.id);
+    const access = await loadTeamAccess(ctx.db, orgId, user.id);
+    if (access.role !== "owner" && access.leadTeamIds.length === 0) throw forbidden();
     const scope = `orgs:${orgId}:webhooks`;
     const page = parsePage(req.query, cursorSecret, scope);
     const result = await ctx.db.query<WebhookRow>(
       `SELECT id, url, events, created_at, seq FROM webhooks
-       WHERE org_id = $1 AND deleted_at IS NULL AND seq > $2 ORDER BY seq LIMIT $3`,
-      [orgId, page.after, page.limit + 1],
+       WHERE org_id = $1 AND deleted_at IS NULL AND seq > $2 AND ($4::text IS NULL OR lead_user_id = $4) ORDER BY seq LIMIT $3`,
+      [orgId, page.after, page.limit + 1, access.role === "owner" ? null : user.id],
     );
     return toPage(result.rows, page, cursorSecret, presentWebhook, scope);
   });
@@ -76,6 +83,7 @@ export function webhooksRoutes(app: FastifyInstance, ctx: Ctx): void {
     const user = await requireUser(ctx, req);
     const { orgId, webhookId } = req.params;
     await tx(ctx.db, async (c) => {
+      await lockTeamOrg(c, orgId);
       await requireWebhookOwner(c, req.params, user.id);
       requireEmptyBody(req.body);
       const result = await c.query(

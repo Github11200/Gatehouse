@@ -10,13 +10,14 @@ export interface OrgRow { id: string; name: string; slug: string; created_at: Da
 export const presentOrg = (o: OrgRow) => ({ id: o.id, name: o.name, slug: o.slug, created_at: iso(o.created_at) });
 
 export interface EventRow {
-  id: string; org_id: string; title: string; description: string; timezone: string;
+  id: string; org_id: string; team_id: string | null; title: string; description: string; timezone: string;
   starts_at_local: string; ends_at_local: string; starts_at: Date; ends_at: Date;
   status: string; has_cover: boolean; created_at: Date; updated_at: Date;
 }
 export const presentEvent = (e: EventRow) => ({
   id: e.id,
   org_id: e.org_id,
+  team_id: e.team_id ?? null,
   title: e.title,
   description: e.description,
   timezone: e.timezone,

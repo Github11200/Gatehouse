@@ -12,6 +12,9 @@ export type ErrorCode =
   | "slug_taken"
   | "already_member"
   | "last_owner"
+  | "team_too_deep"
+  | "team_cycle"
+  | "team_not_empty"
   | "no_ticket_types"
   | "event_cancelled"
   | "quantity_below_sold"
@@ -43,6 +46,9 @@ const STATUS: Record<ErrorCode, number> = {
   slug_taken: 409,
   already_member: 409,
   last_owner: 409,
+  team_too_deep: 400,
+  team_cycle: 400,
+  team_not_empty: 409,
   no_ticket_types: 409,
   event_cancelled: 409,
   quantity_below_sold: 409,

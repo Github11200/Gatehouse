@@ -7,7 +7,8 @@ import { tx, type Client } from "../db/pool.js";
 import { lockTicketTypes, remainingByType, REMAINING_SQL } from "../domain/inventory.js";
 import { promoteWaitlist } from "../domain/waitlist.js";
 import { isValidZone, localToUtc } from "../domain/tz.js";
-import { ApiError, invalid, notFound } from "../errors.js";
+import { canCoverTeam, loadTeamAccess, lockTeamOrg } from "../domain/teams.js";
+import { ApiError, forbidden, invalid, notFound } from "../errors.js";
 import { newId } from "../ids.js";
 import { parsePage, toPage } from "../pagination.js";
 import { presentEvent, presentTicketType, type EventRow, type TicketTypeRow } from "../present.js";
@@ -21,6 +22,7 @@ const EventBody = z.object({
   timezone: str().refine(isValidZone, "must be an IANA time zone"),
   starts_at_local: localTime,
   ends_at_local: localTime,
+  team_id: z.string().min(1).refine(noNul).nullable().optional(),
 }).strict();
 const timestamp = utcTimestamp().pipe(z.iso.datetime({ offset: true })).transform((s) => new Date(s));
 const TicketBody = z.object({
@@ -64,10 +66,17 @@ async function memberOf(c: Client, orgId: string, userId: string): Promise<void>
 
 async function memberEvent(c: Client, { orgId, eventId }: EventParams, userId: string, lock = false): Promise<EventRow> {
   await memberOf(c, orgId, userId);
+  const access = await loadTeamAccess(c, orgId, userId);
   if (!noNul(eventId)) throw notFound("Event");
   const r = await c.query<EventRow>(`SELECT * FROM events WHERE org_id = $1 AND id = $2${lock ? " FOR NO KEY UPDATE" : ""}`, [orgId, eventId]);
-  if (!r.rows[0]) throw notFound("Event");
+  if (!r.rows[0] || !canCoverTeam(access, r.rows[0].team_id)) throw notFound("Event");
   return r.rows[0];
+}
+
+async function checkTeam(c: Client, orgId: string, teamId: string | null): Promise<void> {
+  if (teamId === null) return;
+  const result = await c.query("SELECT 1 FROM teams WHERE org_id = $1 AND id = $2", [orgId, teamId]);
+  if (!result.rowCount) throw notFound("Team");
 }
 
 async function ticketTypes(c: Client, eventId: string, ttId?: string): Promise<TicketTypeRow[]> {
@@ -87,11 +96,17 @@ export function eventsRoutes(app: FastifyInstance, ctx: Ctx): void {
     const { orgId } = req.params;
     const event = await tx(ctx.db, async (c) => {
       await memberOf(c, orgId, user.id);
-      const fields = eventFields(parse(EventBody, req.body));
+      await lockTeamOrg(c, orgId);
+      const access = await loadTeamAccess(c, orgId, user.id);
+      const body = parse(EventBody, req.body);
+      const teamId = body.team_id ?? null;
+      await checkTeam(c, orgId, teamId);
+      if (!canCoverTeam(access, teamId)) throw forbidden();
+      const fields = eventFields(body);
       const r = await c.query<EventRow>(
-        `INSERT INTO events (id, org_id, title, description, timezone, starts_at_local, ends_at_local, starts_at, ends_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
-        [newId("evt"), orgId, ...fields],
+        `INSERT INTO events (id, org_id, title, description, timezone, starts_at_local, ends_at_local, starts_at, ends_at, team_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
+        [newId("evt"), orgId, ...fields, teamId],
       );
       return presentEvent(r.rows[0]!);
     });
@@ -102,11 +117,12 @@ export function eventsRoutes(app: FastifyInstance, ctx: Ctx): void {
     const user = await requireUser(ctx, req);
     const { orgId } = req.params;
     await memberOf(ctx.db, orgId, user.id);
+    const access = await loadTeamAccess(ctx.db, orgId, user.id);
     const scope = `orgs:${orgId}:events`;
     const page = parsePage(req.query, secret, scope);
     const r = await ctx.db.query<EventRow & { seq: number }>(
-      "SELECT * FROM events WHERE org_id = $1 AND seq > $2 ORDER BY seq LIMIT $3",
-      [orgId, page.after, page.limit + 1],
+      "SELECT * FROM events WHERE org_id = $1 AND seq > $2 AND ($4::text[] IS NULL OR team_id IS NULL OR team_id = ANY($4::text[])) ORDER BY seq LIMIT $3",
+      [orgId, page.after, page.limit + 1, access.coveredTeamIds],
     );
     return toPage(r.rows, page, secret, presentEvent, scope);
   });
@@ -121,15 +137,23 @@ export function eventsRoutes(app: FastifyInstance, ctx: Ctx): void {
   app.patch<{ Params: EventParams }>(orgEvent, async (req) => {
     const user = await requireUser(ctx, req);
     return tx(ctx.db, async (c) => {
+      await memberOf(c, req.params.orgId, user.id);
+      await lockTeamOrg(c, req.params.orgId);
       const event = await memberEvent(c, req.params, user.id, true);
       const patch = parse(EventPatch, req.body);
+      if (patch.team_id !== undefined && patch.team_id !== event.team_id) {
+        await checkTeam(c, req.params.orgId, patch.team_id);
+        const access = await loadTeamAccess(c, req.params.orgId, user.id);
+        if (access.role !== "owner" && (event.team_id === null || patch.team_id === null ||
+          !access.leadTeamIds.includes(event.team_id) || !access.leadTeamIds.includes(patch.team_id))) throw forbidden();
+      }
       const fields = eventFields({ ...event, ...patch });
       requireActive(event);
       if (Object.keys(patch).length === 0) return { event: presentEvent(event) };
       const r = await c.query<EventRow>(
         `UPDATE events SET title = $2, description = $3, timezone = $4, starts_at_local = $5, ends_at_local = $6,
-         starts_at = $7, ends_at = $8, updated_at = now() WHERE id = $1 RETURNING *`,
-        [event.id, ...fields],
+         starts_at = $7, ends_at = $8, team_id = $9, updated_at = now() WHERE id = $1 RETURNING *`,
+        [event.id, ...fields, patch.team_id === undefined ? event.team_id : patch.team_id],
       );
       return { event: presentEvent(r.rows[0]!) };
     });

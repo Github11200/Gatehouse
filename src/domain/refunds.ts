@@ -28,6 +28,6 @@ export async function refundTickets(
     [order.id, status],
   );
   const result = { refund: presentRefund(refund!), order: presentOrderView(updated!, items) };
-  await emitWebhook(c, order.org_id, "order.refunded", result);
+  await emitWebhook(c, order.org_id, order.event_id, "order.refunded", result);
   return result;
 }

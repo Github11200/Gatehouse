@@ -4,6 +4,7 @@ import { LIMITS } from "../config.js";
 import type { Ctx } from "../context.js";
 import { tx } from "../db/pool.js";
 import { sniffImage } from "../domain/image.js";
+import { canCoverTeam, loadTeamAccess } from "../domain/teams.js";
 import { ApiError, invalid, notFound } from "../errors.js";
 import { presentEvent, type EventRow } from "../present.js";
 
@@ -34,8 +35,9 @@ export function coversRoutes(app: FastifyInstance, ctx: Ctx): void {
     const { orgId, eventId } = req.params;
     if (orgId.includes("\0") || eventId.includes("\0")) throw notFound("Event");
     await requireMember(ctx.db, orgId, user.id);
-    const target = await ctx.db.query("SELECT 1 FROM events WHERE org_id = $1 AND id = $2", [orgId, eventId]);
-    if (!target.rowCount) throw notFound("Event");
+    const access = await loadTeamAccess(ctx.db, orgId, user.id);
+    const target = await ctx.db.query<EventRow>("SELECT * FROM events WHERE org_id = $1 AND id = $2", [orgId, eventId]);
+    if (!target.rows[0] || !canCoverTeam(access, target.rows[0].team_id)) throw notFound("Event");
     const data = await readUpload(req, LIMITS.coverMaxBytes);
     const mime = sniffImage(data);
     if (!mime) throw new ApiError("unsupported_media_type");
@@ -46,7 +48,8 @@ export function coversRoutes(app: FastifyInstance, ctx: Ctx): void {
         [eventId, orgId],
       );
       const event = result.rows[0];
-      if (!event) throw notFound("Event");
+      const currentAccess = await loadTeamAccess(c, orgId, user.id);
+      if (!event || !canCoverTeam(currentAccess, event.team_id)) throw notFound("Event");
       if (event.status === "cancelled") throw new ApiError("event_cancelled");
       await c.query(
         `INSERT INTO event_covers (event_id, mime, data) VALUES ($1, $2, $3)

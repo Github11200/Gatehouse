@@ -36,10 +36,10 @@ export async function promoteWaitlist(ctx: Ctx, c: Client, ticketTypeIds: string
       const view = presentOrderView(order!, items);
       if (free) {
         const tickets = await issueTickets(c, order!, items, waiter);
-        await emitWebhook(c, type.org_id, "order.paid", { order: view, tickets: presentTickets(tickets, false) });
+        await emitWebhook(c, type.org_id, type.event_id, "order.paid", { order: view, tickets: presentTickets(tickets, false) });
       }
       await c.query("DELETE FROM waitlist_entries WHERE id = $1", [waiter.entry_id]);
-      await emitWebhook(c, type.org_id, "waitlist.promoted", { order: view, ticket_type_id: ticketTypeId, user_id: waiter.user_id });
+      await emitWebhook(c, type.org_id, type.event_id, "waitlist.promoted", { order: view, ticket_type_id: ticketTypeId, user_id: waiter.user_id });
     }
   }
 }

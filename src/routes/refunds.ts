@@ -1,11 +1,12 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { requireMember, requireOwner, requireUser } from "../auth.js";
+import { requireUser } from "../auth.js";
 import { LIMITS } from "../config.js";
 import type { Ctx } from "../context.js";
 import { tx } from "../db/pool.js";
 import { assertTransition, lockOrder, noNul } from "../domain/orders.js";
 import { refundTickets } from "../domain/refunds.js";
+import { canCoverTeam, loadTeamAccess, lockTeamOrg } from "../domain/teams.js";
 import { promoteWaitlist } from "../domain/waitlist.js";
 import { ApiError, forbidden, invalid, notFound } from "../errors.js";
 import { sha256 } from "../ids.js";
@@ -28,19 +29,20 @@ export function refundsRoutes(app: FastifyInstance, ctx: Ctx): void {
     const user = await requireUser(ctx, req);
     const { orgId, orderId } = req.params;
     if (!noNul(orgId) || !noNul(orderId)) throw notFound("Order");
-    const role = await requireMember(ctx.db, orgId, user.id);
-    const { rows: [target] } = await ctx.db.query<{ event_id: string }>(
-      "SELECT event_id FROM orders WHERE id = $1 AND org_id = $2", [orderId, orgId],
-    );
-    if (!target) throw notFound("Order");
-    if (role !== "owner") throw forbidden();
-    const key = req.headers["idempotency-key"];
-    if (typeof key !== "string" || !KEY_PATTERN.test(key)) {
-      throw invalid(`Idempotency-Key header is required: 1 to ${LIMITS.idempotencyKeyMax} printable ASCII characters`);
-    }
-    const { ticket_ids: ticketIds } = parse(RefundBody, req.body);
-    const hash = sha256(JSON.stringify({ org_id: orgId, order_id: orderId, ticket_ids: [...ticketIds].sort() }));
     const result = await tx(ctx.db, async (c) => {
+      await lockTeamOrg(c, orgId);
+      const access = await loadTeamAccess(c, orgId, user.id);
+      const { rows: [target] } = await c.query<{ event_id: string; team_id: string | null }>(
+        "SELECT o.event_id, e.team_id FROM orders o JOIN events e ON e.id = o.event_id WHERE o.id = $1 AND o.org_id = $2", [orderId, orgId],
+      );
+      if (!target || !canCoverTeam(access, target.team_id)) throw notFound("Order");
+      if (access.role !== "owner" && (!target.team_id || !access.leadTeamIds.includes(target.team_id))) throw forbidden();
+      const key = req.headers["idempotency-key"];
+      if (typeof key !== "string" || !KEY_PATTERN.test(key)) {
+        throw invalid(`Idempotency-Key header is required: 1 to ${LIMITS.idempotencyKeyMax} printable ASCII characters`);
+      }
+      const { ticket_ids: ticketIds } = parse(RefundBody, req.body);
+      const hash = sha256(JSON.stringify({ org_id: orgId, order_id: orderId, ticket_ids: [...ticketIds].sort() }));
       const idem = [user.id, "refund", key];
       const inserted = await c.query(
         "INSERT INTO idempotency_keys (user_id, scope, key, request_hash) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
@@ -82,19 +84,24 @@ export function refundsRoutes(app: FastifyInstance, ctx: Ctx): void {
     const user = await requireUser(ctx, req);
     const { orgId } = req.params;
     if (!noNul(orgId)) throw notFound("Organization");
-    await requireOwner(ctx.db, orgId, user.id);
+    const access = await loadTeamAccess(ctx.db, orgId, user.id);
+    if (access.role !== "owner" && access.leadTeamIds.length === 0) throw forbidden();
     const secret = ctx.config.cursorSecret;
     const scope = `orgs:${orgId}:ledger`;
     const page = parsePage(req.query, secret, scope);
     const { rows } = await ctx.db.query<LedgerSummary & ((LedgerEntryRow & { seq: number }) | { id: null })>(
-      `SELECT summary.*, entries.*
+      `WITH scoped AS (
+         SELECT l.* FROM ledger_entries l WHERE l.org_id = $1
+          AND ($4::text[] IS NULL OR EXISTS (SELECT 1 FROM orders o JOIN events e ON e.id = o.event_id WHERE o.id = l.order_id AND e.team_id = ANY($4::text[])))
+       )
+       SELECT summary.*, entries.*
          FROM (SELECT COALESCE(sum(amount_cents) FILTER (WHERE type = 'payment'), 0)::bigint AS gross_cents,
                       COALESCE(sum(amount_cents) FILTER (WHERE type = 'refund'), 0)::bigint AS refunded_cents
-                 FROM ledger_entries WHERE org_id = $1) summary
-         LEFT JOIN (SELECT id, seq, order_id, type, amount_cents, created_at
-                      FROM ledger_entries WHERE org_id = $1 AND seq > $2 ORDER BY seq LIMIT $3) entries ON true
+                 FROM scoped) summary
+          LEFT JOIN (SELECT id, seq, order_id, type, amount_cents, created_at
+                       FROM scoped WHERE seq > $2 ORDER BY seq LIMIT $3) entries ON true
          ORDER BY entries.seq`,
-      [orgId, page.after, page.limit + 1],
+      [orgId, page.after, page.limit + 1, access.role === "owner" ? null : access.leadTeamIds],
     );
     const { gross_cents, refunded_cents } = rows[0]!;
     return {

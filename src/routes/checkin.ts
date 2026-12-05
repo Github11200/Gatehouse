@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requireMember, requireUser } from "../auth.js";
 import type { Ctx } from "../context.js";
 import { tx } from "../db/pool.js";
+import { canCoverTeam, loadTeamAccess } from "../domain/teams.js";
 import { ApiError, notFound } from "../errors.js";
 import { presentTicket, type TicketRow } from "../present.js";
 import { nonEmpty, parse } from "../validate.js";
@@ -18,8 +19,8 @@ export function checkinRoutes(app: FastifyInstance, ctx: Ctx): void {
     const { orgId, eventId } = req.params;
     if (orgId.includes("\0") || eventId.includes("\0")) throw notFound("Event");
     await requireMember(ctx.db, orgId, user.id);
-    const event = await ctx.db.query("SELECT 1 FROM events WHERE org_id = $1 AND id = $2", [orgId, eventId]);
-    if (!event.rowCount) throw notFound("Event");
+    const event = await ctx.db.query<{ team_id: string | null }>("SELECT team_id FROM events WHERE org_id = $1 AND id = $2", [orgId, eventId]);
+    if (!event.rows[0] || !canCoverTeam(await loadTeamAccess(ctx.db, orgId, user.id), event.rows[0].team_id)) throw notFound("Event");
     const { code } = parse(CheckInBody, req.body);
 
     return tx(ctx.db, async (c) => {
@@ -39,7 +40,7 @@ export function checkinRoutes(app: FastifyInstance, ctx: Ctx): void {
         if (status === "checked_in") throw new ApiError("already_checked_in");
         throw notFound("Ticket");
       }
-      await emitWebhook(c, orgId, "ticket.checked_in", { ticket: presentTicket(ticket, false) });
+      await emitWebhook(c, orgId, eventId, "ticket.checked_in", { ticket: presentTicket(ticket, false) });
       return { ticket: presentTicket(ticket) };
     });
   });

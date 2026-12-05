@@ -10,6 +10,7 @@ import {
   loadTickets, visibleOrder,
 } from "../domain/orders.js";
 import { promoteWaitlist, waitlistCount } from "../domain/waitlist.js";
+import { canCoverTeam, loadTeamAccess } from "../domain/teams.js";
 import { ApiError, forbidden, invalid, notFound } from "../errors.js";
 import { newId, sha256 } from "../ids.js";
 import { parsePage, toPage } from "../pagination.js";
@@ -96,12 +97,21 @@ async function createOrder(ctx: Ctx, c: Client, eventId: string, lines: Line[], 
   );
   const tickets = free ? await issueTickets(c, order!, items, user) : [];
   const view = presentOrderView(order!, items);
-  if (free) await emitWebhook(c, event.org_id, "order.paid", { order: view, tickets: presentTickets(tickets, false) });
+  if (free) await emitWebhook(c, event.org_id, eventId, "order.paid", { order: view, tickets: presentTickets(tickets, false) });
   return { order: view, tickets: presentTickets(tickets, true) };
 }
 
 export function ordersRoutes(app: FastifyInstance, ctx: Ctx): void {
   const secret = ctx.config.cursorSecret;
+
+  async function scopedOrder(orderId: string, userId: string) {
+    const found = await visibleOrder(ctx.db, orderId, userId);
+    if (!found.isBuyer) {
+      const event = await ctx.db.query<{ team_id: string | null }>("SELECT team_id FROM events WHERE id = $1", [found.order.event_id]);
+      if (!event.rows[0] || !canCoverTeam(await loadTeamAccess(ctx.db, found.order.org_id, userId), event.rows[0].team_id)) throw notFound("Order");
+    }
+    return found;
+  }
 
   app.post<{ Params: { eventId: string } }>("/api/events/:eventId/orders", async (req, reply) => {
     const user = await requireUser(ctx, req);
@@ -172,7 +182,7 @@ export function ordersRoutes(app: FastifyInstance, ctx: Ctx): void {
   app.post<{ Params: OrderParams }>("/api/orders/:orderId/pay", async (req) => {
     const user = await requireUser(ctx, req);
     const { orderId } = req.params;
-    if (!(await visibleOrder(ctx.db, orderId, user.id)).isBuyer) throw forbidden();
+    if (!(await scopedOrder(orderId, user.id)).isBuyer) throw forbidden();
     const card = cardResult(req.body);
     return tx(ctx.db, async (c) => {
       const locked = await lockOrder(c, orderId);
@@ -190,7 +200,7 @@ export function ordersRoutes(app: FastifyInstance, ctx: Ctx): void {
         [newId("led"), order.org_id, order.id, order.total_cents],
       );
       const view = presentOrderView(paid!, items);
-      await emitWebhook(c, order.org_id, "order.paid", { order: view, tickets: presentTickets(tickets, false) });
+      await emitWebhook(c, order.org_id, order.event_id, "order.paid", { order: view, tickets: presentTickets(tickets, false) });
       return { order: view, tickets: presentTickets(tickets, true) };
     });
   });
@@ -198,7 +208,7 @@ export function ordersRoutes(app: FastifyInstance, ctx: Ctx): void {
   app.post<{ Params: OrderParams }>("/api/orders/:orderId/cancel", async (req) => {
     const user = await requireUser(ctx, req);
     const { orderId } = req.params;
-    if (!(await visibleOrder(ctx.db, orderId, user.id)).isBuyer) throw forbidden();
+    if (!(await scopedOrder(orderId, user.id)).isBuyer) throw forbidden();
     requireEmptyBody(req.body);
     return tx(ctx.db, async (c) => {
       const locked = await lockOrder(c, orderId);
@@ -216,15 +226,18 @@ export function ordersRoutes(app: FastifyInstance, ctx: Ctx): void {
 
   app.get<{ Params: OrderParams }>("/api/orders/:orderId", async (req) => {
     const user = await requireUser(ctx, req);
-    const { order, items, isBuyer } = await visibleOrder(ctx.db, req.params.orderId, user.id);
+    const { order, items, isBuyer } = await scopedOrder(req.params.orderId, user.id);
     return { order: presentOrderView(order, items), tickets: presentTickets(await loadTickets(ctx.db, order.id), isBuyer) };
   });
 
-  async function orderPage(query: unknown, where: string, value: string, scope: string) {
+  async function orderPage(query: unknown, where: string, value: string, scope: string, coveredTeamIds: string[] | null = null) {
     const page = parsePage(query, secret, scope);
     const r = await ctx.db.query<OrderRow & { seq: number }>(
-      `SELECT * FROM orders WHERE ${where} = $1 AND seq > $2 ORDER BY seq LIMIT $3`,
-      [value, page.after, page.limit + 1],
+      `SELECT orders.* FROM orders JOIN events ON events.id = orders.event_id
+       WHERE orders.${where} = $1 AND orders.seq > $2
+       AND ($4::text[] IS NULL OR events.team_id IS NULL OR events.team_id = ANY($4::text[]))
+       ORDER BY orders.seq LIMIT $3`,
+      [value, page.after, page.limit + 1, coveredTeamIds],
     );
     const items = await loadItems(ctx.db, r.rows.slice(0, page.limit).map((o) => o.id));
     return toPage(r.rows, page, secret, (o) => presentOrderView(o, items.get(o.id) ?? []), scope);
@@ -240,7 +253,8 @@ export function ordersRoutes(app: FastifyInstance, ctx: Ctx): void {
     const { orgId } = req.params;
     if (!noNul(orgId)) throw notFound("Organization");
     await requireMember(ctx.db, orgId, user.id);
-    return orderPage(req.query, "org_id", orgId, `orgs:${orgId}:orders`);
+    const access = await loadTeamAccess(ctx.db, orgId, user.id);
+    return orderPage(req.query, "org_id", orgId, `orgs:${orgId}:orders`, access.coveredTeamIds);
   });
 
   app.get("/api/me/tickets", async (req) => {

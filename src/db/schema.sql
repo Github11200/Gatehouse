@@ -42,6 +42,33 @@ CREATE TABLE IF NOT EXISTS memberships (
 );
 CREATE INDEX IF NOT EXISTS memberships_user ON memberships(user_id, seq);
 
+CREATE TABLE IF NOT EXISTS teams (
+  id             text PRIMARY KEY,
+  org_id         text NOT NULL REFERENCES orgs(id),
+  name           text NOT NULL,
+  parent_team_id text,
+  seq            bigserial UNIQUE,
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (org_id, id),
+  FOREIGN KEY (org_id, parent_team_id) REFERENCES teams(org_id, id)
+);
+CREATE INDEX IF NOT EXISTS teams_org ON teams(org_id, seq);
+CREATE INDEX IF NOT EXISTS teams_parent ON teams(org_id, parent_team_id);
+
+CREATE TABLE IF NOT EXISTS team_memberships (
+  org_id     text NOT NULL,
+  team_id    text NOT NULL,
+  user_id    text NOT NULL,
+  role       text NOT NULL CHECK (role IN ('lead', 'member')),
+  seq        bigserial UNIQUE,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, team_id, user_id),
+  FOREIGN KEY (org_id, team_id) REFERENCES teams(org_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (org_id, user_id) REFERENCES memberships(org_id, user_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS team_memberships_user ON team_memberships(org_id, user_id);
+CREATE INDEX IF NOT EXISTS team_memberships_team ON team_memberships(org_id, team_id, seq);
+
 CREATE TABLE IF NOT EXISTS events (
   id              text PRIMARY KEY,
   seq             bigserial UNIQUE,
@@ -58,7 +85,16 @@ CREATE TABLE IF NOT EXISTS events (
   created_at      timestamptz NOT NULL DEFAULT now(),
   updated_at      timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE events ADD COLUMN IF NOT EXISTS team_id text;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'events'::regclass AND conname = 'events_org_team_fkey') THEN
+    ALTER TABLE events ADD CONSTRAINT events_org_team_fkey
+      FOREIGN KEY (org_id, team_id) REFERENCES teams(org_id, id);
+  END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS events_org ON events(org_id, seq);
+CREATE INDEX IF NOT EXISTS events_team ON events(org_id, team_id);
 CREATE INDEX IF NOT EXISTS events_published ON events(seq) WHERE status = 'published';
 
 CREATE TABLE IF NOT EXISTS event_covers (
@@ -183,6 +219,8 @@ CREATE TABLE IF NOT EXISTS webhooks (
   deleted_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+-- The creator remains identifiable even after leaving the organization.
+ALTER TABLE webhooks ADD COLUMN IF NOT EXISTS lead_user_id text REFERENCES users(id);
 CREATE INDEX IF NOT EXISTS webhooks_org ON webhooks(org_id, seq);
 
 -- One logical event per triggering action; body is the exact JSON delivered.

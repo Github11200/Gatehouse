@@ -7,6 +7,7 @@ import type { Ctx } from "../context.js";
 import { tx } from "../db/pool.js";
 import { parseCsvRecords, toCsv } from "../domain/csv.js";
 import { lockTicketTypes, remainingByType } from "../domain/inventory.js";
+import { canCoverTeam, loadTeamAccess } from "../domain/teams.js";
 import { ApiError, invalid, notFound } from "../errors.js";
 import { newId, newTicketCode } from "../ids.js";
 import { parsePage, toPage } from "../pagination.js";
@@ -31,8 +32,8 @@ async function requireEvent(ctx: Ctx, req: FastifyRequest<{ Params: EventParams 
   const { orgId, eventId } = req.params;
   if (orgId.includes("\0") || eventId.includes("\0")) throw notFound("Event");
   await requireMember(ctx.db, orgId, user.id);
-  const result = await ctx.db.query("SELECT 1 FROM events WHERE id = $1 AND org_id = $2", [eventId, orgId]);
-  if (!result.rowCount) throw notFound("Event");
+  const result = await ctx.db.query<{ team_id: string | null }>("SELECT team_id FROM events WHERE id = $1 AND org_id = $2", [eventId, orgId]);
+  if (!result.rows[0] || !canCoverTeam(await loadTeamAccess(ctx.db, orgId, user.id), result.rows[0].team_id)) throw notFound("Event");
   return eventId;
 }
 

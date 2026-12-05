@@ -7,12 +7,14 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vites
 import { createPool } from "../src/db/pool.js";
 import { emitWebhook } from "../src/webhooks/emit.js";
 import { startOutbox } from "../src/workers/outbox.js";
+import { createEvent } from "./fixtures.js";
 import { register, startTestApp, type TestApp } from "./helpers.js";
 
 let t: TestApp;
 let token: string;
 let hooks: string;
 let orgId: string;
+let eventId: string;
 const url = "http://127.0.0.1/receiver";
 const events = ["order.paid"];
 
@@ -23,6 +25,7 @@ beforeAll(async () => {
   expect(org.status).toBe(201);
   orgId = org.body.org.id;
   hooks = `/api/orgs/${orgId}/webhooks`;
+  ({ eventId } = await createEvent(t, token, orgId, [], false));
 });
 afterAll(async () => { await t?.close(); });
 
@@ -74,7 +77,7 @@ async function enqueue(config: TestApp["config"], targetOrg: string, leaseSecond
   await client.connect();
   try {
     await client.query("BEGIN");
-    await emitWebhook(client, targetOrg, "order.paid", { order: { id: "order-é" } });
+    await emitWebhook(client, targetOrg, eventId, "order.paid", { order: { id: "order-é" } });
     const result = await client.query<{ id: string; body: string }>(
       "SELECT id, body FROM webhook_events WHERE org_id = $1 ORDER BY created_at DESC LIMIT 1", [targetOrg],
     );

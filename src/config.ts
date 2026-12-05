@@ -21,6 +21,7 @@ export const LIMITS = {
   stringMax: 10_000,
   webhookTimeoutMs: 5000,
   webhookMaxAttempts: 5,
+  teamMaxDepth: 5,
 } as const;
 
 export const CARDS = {
@@ -30,6 +31,9 @@ export const CARDS = {
 
 export const ROLES = ["owner", "staff"] as const;
 export type Role = (typeof ROLES)[number];
+
+export const TEAM_ROLES = ["lead", "member"] as const;
+export type TeamRole = (typeof TEAM_ROLES)[number];
 
 export const WEBHOOK_EVENT_TYPES = [
   "order.paid",
