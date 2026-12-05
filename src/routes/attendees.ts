@@ -12,7 +12,7 @@ import { newId, newTicketCode } from "../ids.js";
 import { parsePage, toPage } from "../pagination.js";
 import { presentTicket, type TicketRow } from "../present.js";
 import { iso } from "../time.js";
-import { email, parse } from "../validate.js";
+import { email, parse, parseQuery } from "../validate.js";
 import { readUpload } from "./covers.js";
 
 const attendees = "/api/orgs/:orgId/events/:eventId/attendees";
@@ -60,7 +60,7 @@ export function attendeesRoutes(app: FastifyInstance, ctx: Ctx): void {
   app.get<{ Params: EventParams }>(attendees, async (req) => {
     const eventId = await requireEvent(ctx, req);
     const page = parsePage(req.query, secret);
-    const { q = "" } = parse(Search, req.query);
+    const { q = "" } = parseQuery(Search, req.query);
     const result = await ctx.db.query<TicketRow & { seq: number }>(
       `SELECT * FROM tickets WHERE event_id = $1 AND seq > $2
        AND ($4 = '' OR strpos(lower(holder_name), lower($4)) > 0 OR strpos(lower(holder_email), lower($4)) > 0)

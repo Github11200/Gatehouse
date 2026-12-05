@@ -54,3 +54,4 @@ Launch notes: copilot: `copilot --allow-all-tools -i "<brief>"`. pi needs `-ne` 
 - 11:02 orders core committed (concurrency tests 4/4); orders worker finishing functional tests. Spawned 'refunds' (pi sol): refunds, ledger, waitlist, cancel cascade (src/routes/cancel.ts added to registry).
 - 11:03 webhooks done + reviewed (9 tests; IP-pinned delivery, no redirects, SKIP LOCKED outbox; at-least-once across a crash mid-send, same event id). Added refund/ledger presenters.
 - 11:06 check-in/attendees/CSV/covers done (13/16 tests; 3 wait on cancel route). CSV ticket_type match is exact, case-sensitive.
+- 11:07 QA 20/25 vs compose; fixed: unknown body fields now 400 (parse() strict; parseQuery for query strings). Unit+integration 162/165 (3 wait on cancel). DECISIONS.md started.
