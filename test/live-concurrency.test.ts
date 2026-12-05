@@ -1,0 +1,171 @@
+import { beforeAll, describe, expect, it } from "vitest";
+import { order, pay, setupEvent } from "./fixtures.js";
+import { register, type TestApp } from "./helpers.js";
+
+const configuredBase = process.env["BASE_URL"];
+const liveUrl = (/^https?:\/\//i.test(configuredBase ?? "") ? configuredBase! : "http://localhost:8080").replace(/\/+$/, "");
+const reachable = await fetch(`${liveUrl}/api/health`, { signal: AbortSignal.timeout(1500) })
+  .then((r) => r.status === 200)
+  .catch(() => false);
+
+function makeLiveApp(): TestApp {
+  const api: TestApp["api"] = async (method, path, opts = {}) => {
+    const headers: Record<string, string> = { ...opts.headers };
+    if (opts.token) headers.authorization = `Bearer ${opts.token}`;
+    let body: string | undefined;
+    if (opts.body !== undefined) {
+      headers["content-type"] ??= "application/json";
+      body = typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body);
+    }
+    const response = await fetch(liveUrl + path, { method, headers, body });
+    const text = await response.text();
+    let parsed: any = text;
+    try { parsed = text ? JSON.parse(text) : null; } catch { /* retain non-JSON response */ }
+    return { status: response.status, body: parsed, headers: response.headers };
+  };
+  return { url: liveUrl, api } as TestApp;
+}
+
+function statuses(responses: { status: number }[]) {
+  return responses.map((response) => response.status).sort((a, b) => a - b);
+}
+
+describe.skipIf(!reachable)("live concurrency checks", () => {
+  let t: TestApp;
+
+  beforeAll(async () => { t = makeLiveApp(); });
+
+  it("prevents oversells, double payments and duplicate check-ins and balances the ledger", async () => {
+    const findings: { check: string; request: unknown; response: unknown }[] = [];
+    let checks = 0;
+    const verify = (check: string, passed: boolean, request: unknown, response: unknown) => {
+      checks++;
+      if (!passed) findings.push({ check, request, response });
+    };
+    const fixture = await setupEvent(t, [
+      { name: "Scarce", quantity: 10, price_cents: 2500, max_per_order: 10 },
+      { name: "Pay Race", quantity: 10, price_cents: 2500, max_per_order: 10 },
+      { name: "Check-in Race", quantity: 10, price_cents: 2500, max_per_order: 10 },
+    ]);
+    const [scarce, payType, checkinType] = fixture.ticketTypes;
+    const item = (ticketTypeId: string, quantity: number) => ({ items: [{ ticket_type_id: ticketTypeId, quantity }] });
+    const buyerList = await Promise.all(Array.from({ length: 50 }, () => register(t, "Concurrent Buyer")));
+
+    const scarceOrders = await Promise.all(buyerList.map((buyer, i) =>
+      order(t, buyer.token, fixture.eventId, [{ ticket_type_id: scarce!.id, quantity: 1 }], `concurrency-a-${i}`)));
+    const orderRequest = {
+      method: "POST",
+      path: `/api/events/${fixture.eventId}/orders`,
+      headers: { authorization: "Bearer <50 distinct buyer tokens>", "Idempotency-Key": "concurrency-a-{buyer-index}" },
+      body: item(scarce!.id, 1),
+    };
+    verify("A: exactly 10 of 50 one-ticket orders succeed", scarceOrders.filter((r) => r.status === 201).length === 10
+      && scarceOrders.filter((r) => r.status === 409).length === 40, orderRequest,
+    scarceOrders.map((r) => ({ status: r.status, body: r.body })));
+    verify("A: every rejected order is sold_out", scarceOrders.filter((r) => r.status === 409)
+      .every((r) => r.body?.error?.code === "sold_out"), orderRequest,
+    scarceOrders.filter((r) => r.status === 409).map((r) => ({ status: r.status, body: r.body })));
+    const remaining = await t.api("GET", `/api/events/${fixture.eventId}`);
+    const remainingCount = remaining.body?.ticket_types?.find((tt: { id: string }) => tt.id === scarce!.id)?.remaining;
+    verify("A: remaining inventory is zero", remainingCount === 0,
+      { method: "GET", path: `/api/events/${fixture.eventId}`, headers: {}, body: undefined },
+      { status: remaining.status, body: remaining.body });
+
+    const winners = scarceOrders.flatMap((response, i) => response.status === 201
+      ? [{ buyer: buyerList[i]!, orderId: response.body.order.id, total: response.body.order.total_cents }]
+      : []);
+    const paidScarce = await Promise.all(winners.map((winner) => pay(t, winner.buyer.token, winner.orderId)));
+    const paidScarceTickets = paidScarce.reduce((sum, response) => sum + (response.body?.tickets?.length ?? 0), 0);
+    const payARequest = winners.map((winner) => ({
+      method: "POST", path: `/api/orders/${winner.orderId}/pay`,
+      headers: { authorization: "Bearer <winning buyer token>" }, body: { card_number: "4242424242424242" },
+    }));
+    verify("A: all successful orders pay", paidScarce.length === 10 && paidScarce.every((r) => r.status === 200),
+      payARequest, paidScarce.map((r) => ({ status: r.status, body: r.body })));
+    verify("A: exactly 10 tickets are issued after payment", paidScarceTickets === 10,
+      payARequest, paidScarce.map((r) => ({ status: r.status, tickets: r.body?.tickets?.length })));
+
+    const payBuyer = await register(t, "Pay Race Buyer");
+    const pending = await order(t, payBuyer.token, fixture.eventId, [{ ticket_type_id: payType!.id, quantity: 3 }], "concurrency-b-pending");
+    const pendingOrderId = pending.body?.order?.id;
+    verify("B: the race starts with one pending order", pending.status === 201 && pending.body.order.status === "pending",
+      { method: "POST", path: `/api/events/${fixture.eventId}/orders`, headers: { authorization: "Bearer <pay buyer>", "Idempotency-Key": "concurrency-b-pending" }, body: item(payType!.id, 3) },
+      { status: pending.status, body: pending.body });
+    const payRace = pendingOrderId
+      ? await Promise.all(Array.from({ length: 20 }, () => pay(t, payBuyer.token, pendingOrderId)))
+      : [];
+    const payRequest = {
+      method: "POST", path: `/api/orders/${pendingOrderId ?? "<missing-order-id>"}/pay`,
+      headers: { authorization: "Bearer <pay buyer>" }, body: { card_number: "4242424242424242" },
+    };
+    verify("B: exactly one of 20 concurrent payments succeeds", payRace.filter((r) => r.status === 200).length === 1
+      && payRace.filter((r) => r.status === 409).length === 19, payRequest,
+    payRace.map((r) => ({ status: r.status, body: r.body })));
+    verify("B: every losing payment is invalid_order_state", payRace.filter((r) => r.status === 409)
+      .every((r) => r.body?.error?.code === "invalid_order_state"), payRequest,
+    payRace.filter((r) => r.status === 409).map((r) => ({ status: r.status, body: r.body })));
+    const payWinner = payRace.find((r) => r.status === 200);
+    const paidOrder = pendingOrderId ? await t.api("GET", `/api/orders/${pendingOrderId}`, { token: fixture.owner.token }) : null;
+    verify("B: one payment issues three tickets", (payWinner?.body?.tickets?.length ?? paidOrder?.body?.tickets?.length) === 3,
+      payRequest, payWinner ? { status: payWinner.status, body: payWinner.body } : paidOrder);
+    const ledgerAfterPay = await t.api("GET", `/api/orgs/${fixture.orgId}/ledger`, { token: fixture.owner.token });
+    const payEntries = ledgerAfterPay.body?.items?.filter((entry: { order_id: string; type: string }) =>
+      entry.order_id === pendingOrderId && entry.type === "payment") ?? [];
+    verify("B: exactly one payment ledger entry exists for the order", payEntries.length === 1,
+      { method: "GET", path: `/api/orgs/${fixture.orgId}/ledger`, headers: { authorization: "Bearer <owner>" }, body: undefined },
+      { status: ledgerAfterPay.status, body: { entries: payEntries, summary: ledgerAfterPay.body?.summary } });
+
+    const checkinBuyer = await register(t, "Check-in Race Buyer");
+    const checkinOrder = await order(t, checkinBuyer.token, fixture.eventId,
+      [{ ticket_type_id: checkinType!.id, quantity: 1 }], "concurrency-c-order");
+    const checkinPaid = checkinOrder.status === 201
+      ? await pay(t, checkinBuyer.token, checkinOrder.body.order.id)
+      : null;
+    const ticketCode = checkinPaid?.body?.tickets?.[0]?.code;
+    const checkins = ticketCode
+      ? await Promise.all(Array.from({ length: 20 }, () => t.api("POST",
+        `/api/orgs/${fixture.orgId}/events/${fixture.eventId}/check-in`,
+        { token: fixture.owner.token, body: { code: ticketCode } })))
+      : [];
+    const checkinRequest = {
+      method: "POST", path: `/api/orgs/${fixture.orgId}/events/${fixture.eventId}/check-in`,
+      headers: { authorization: "Bearer <owner>" }, body: { code: ticketCode ?? "<missing-ticket-code>" },
+    };
+    verify("C: one check-in ticket is paid and issued", checkinOrder.status === 201 && checkinPaid?.status === 200
+      && checkinPaid.body.tickets.length === 1, checkinRequest,
+    { order: { status: checkinOrder.status, body: checkinOrder.body }, payment: checkinPaid && { status: checkinPaid.status, body: checkinPaid.body } });
+    verify("C: exactly one of 20 concurrent check-ins succeeds", checkins.filter((r) => r.status === 200).length === 1
+      && checkins.filter((r) => r.status === 409).length === 19, checkinRequest,
+    checkins.map((r) => ({ status: r.status, body: r.body })));
+    verify("C: every losing check-in is already_checked_in", checkins.filter((r) => r.status === 409)
+      .every((r) => r.body?.error?.code === "already_checked_in"), checkinRequest,
+    checkins.filter((r) => r.status === 409).map((r) => ({ status: r.status, body: r.body })));
+
+    const paidOrderTotals = winners.reduce((sum, winner) => sum + winner.total, 0)
+      + (pending.status === 201 ? pending.body.order.total_cents : 0)
+      + (checkinOrder.status === 201 ? checkinOrder.body.order.total_cents : 0);
+    const ledgerBeforeRefund = await t.api("GET", `/api/orgs/${fixture.orgId}/ledger`, { token: fixture.owner.token });
+    verify("D: ledger gross equals paid totals, with no refunds", ledgerBeforeRefund.body?.summary?.gross_cents === paidOrderTotals
+      && ledgerBeforeRefund.body?.summary?.refunded_cents === 0
+      && ledgerBeforeRefund.body?.summary?.net_cents === paidOrderTotals,
+    { method: "GET", path: `/api/orgs/${fixture.orgId}/ledger`, headers: { authorization: "Bearer <owner>" }, body: undefined },
+    { status: ledgerBeforeRefund.status, body: ledgerBeforeRefund.body });
+    const refundTicket = paidOrder?.body?.tickets?.[0];
+    const refundResponse = refundTicket && pendingOrderId
+      ? await t.api("POST", `/api/orgs/${fixture.orgId}/orders/${pendingOrderId}/refunds`, {
+        token: fixture.owner.token, body: { ticket_ids: [refundTicket.id] }, headers: { "idempotency-key": "concurrency-d-refund" },
+      })
+      : null;
+    const ledgerAfterRefund = await t.api("GET", `/api/orgs/${fixture.orgId}/ledger`, { token: fixture.owner.token });
+    verify("D: refunding one ticket lowers net by its price", refundResponse?.status === 201
+      && ledgerAfterRefund.body?.summary?.gross_cents === paidOrderTotals
+      && ledgerAfterRefund.body?.summary?.refunded_cents === 2500
+      && ledgerAfterRefund.body?.summary?.net_cents === paidOrderTotals - 2500,
+    { method: "POST", path: `/api/orgs/${fixture.orgId}/orders/${pendingOrderId ?? "<missing-order-id>"}/refunds`,
+      headers: { authorization: "Bearer <owner>", "Idempotency-Key": "concurrency-d-refund" }, body: { ticket_ids: [refundTicket?.id ?? "<missing-ticket-id>"] } },
+    { refund: refundResponse && { status: refundResponse.status, body: refundResponse.body }, ledger: ledgerAfterRefund.body });
+
+    console.log(`CONCURRENCY_RESULTS ${JSON.stringify({ passed: checks - findings.length, total: checks, failures: findings.length })}`);
+    expect(findings, JSON.stringify(findings, null, 2)).toEqual([]);
+  });
+});

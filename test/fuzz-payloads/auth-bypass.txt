@@ -1,0 +1,6 @@
+' or 1=1
+' or 1=1--
+" or "1"="1"#
+admin'--
+eyJhbGciOiJub25lIn0.eyJzdWIiOiJhZG1pbiJ9.
+null

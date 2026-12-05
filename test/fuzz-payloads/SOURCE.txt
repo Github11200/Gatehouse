@@ -1,0 +1,10 @@
+Curated, non-exhaustive payload excerpts for defensive API input testing.
+
+Source: https://github.com/danielmiessler/SecLists (MIT License)
+- Fuzzing/Databases/SQLi/Generic-SQLi.txt
+- Fuzzing/XSS/robot-friendly/XSS-Fuzzing.txt
+- Fuzzing/command-injection-commix.txt
+- Fuzzing/Databases/SQLi/sqli.auth.bypass.txt
+
+The small files here retain selected representative strings only; they are
+sent as inert HTTP input to the local Gatehouse test stack, never executed.

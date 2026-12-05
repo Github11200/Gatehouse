@@ -1,0 +1,7 @@
+' OR 1=1--
+" OR 1=1#
+') OR ('1'='1
+1 UNION SELECT NULL--
+'; SELECT pg_sleep(0)--
+%27%20OR%201%3D1--
+admin'--
