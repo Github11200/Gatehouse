@@ -124,3 +124,18 @@ it("backfills pre-addendum order and refund totals without changing existing rec
   expect(ledger.body.summary).toMatchObject({ gross_cents: 2500, refunded_cents: 2500, net_cents: 0 });
   expect(ledger.body.items).toHaveLength(2);
 });
+
+it("still writes a refund ledger entry when refunding a price-0 ticket whose fee is kept", async () => {
+  const { owner, orgId, eventId, ticketTypes: [tt] } = await setupEvent(t, [{ price_cents: 0 }]);
+  const base = `/api/orgs/${orgId}/events/${eventId}`;
+  expect((await t.api("PATCH", `${base}/ticket-types/${tt.id}`, { token: owner.token, body: { fee_cents: 50 } })).status).toBe(200);
+  const paid = await buyTickets(t, owner.token, eventId, tt.id);
+  expect(paid.order).toMatchObject({ status: "paid", total_cents: 50 });
+  const refund = await t.api("POST", `/api/orgs/${orgId}/orders/${paid.order.id}/refunds`, {
+    token: owner.token, body: { ticket_ids: [paid.tickets[0].id] }, headers: { "idempotency-key": randomUUID() },
+  });
+  expect(refund).toMatchObject({ status: 201, body: { refund: { amount_cents: 0 }, order: { status: "refunded" } } });
+  const ledger = await t.api("GET", `/api/orgs/${orgId}/ledger`, { token: owner.token });
+  expect(ledger.body.items.map((e: { type: string; amount_cents: number }) => [e.type, e.amount_cents]))
+    .toEqual([["payment", 50], ["refund", 0]]);
+});

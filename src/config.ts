@@ -6,7 +6,9 @@ export const LIMITS = {
   loginFailureMax: 10,
   loginFailureWindowSeconds: 60,
   scryptMaxConcurrency: 16,
-  scryptMaxQueued: 32,
+  // Bounds memory under a password-hash flood, but must stay well above the spec's burst
+  // (50 concurrent clients, each registering at once): 429 here would fail honest clients.
+  scryptMaxQueued: 1024,
   slugPattern: /^[a-z0-9-]{3,40}$/,
   pageDefault: 50,
   pageMax: 100,

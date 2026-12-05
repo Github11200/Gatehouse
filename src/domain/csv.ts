@@ -104,7 +104,7 @@ export function parseCsv(text: string): string[][] {
 export function toCsv(rows: (string | number | null)[][]): string {
   return rows.map((row) => row.map((cell) => {
     let value = cell === null ? "" : String(cell);
-    if (typeof cell === "string" && /^(?:[=+\-@\t\r]|[ \t\r\n]*[=+\-@＝＋－＠])/.test(cell)) value = "'" + value;
+    if (typeof cell === "string" && /^(?:[=+\-@\t\r]|[\s 　]*[=+\-@＝＋－＠])/u.test(cell)) value = "'" + value;
     return /[",\r\n]/.test(value) ? '"' + value.replaceAll('"', '""') + '"' : value;
   }).join(",")).join("\r\n");
 }

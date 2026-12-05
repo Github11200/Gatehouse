@@ -55,4 +55,9 @@ describe("toCsv", () => {
     const rows = [["x", "a,b", "two\r\nlines", 'a"b'], ["", "last"]];
     expect(parseCsv(toCsv(rows))).toEqual(rows);
   });
+  it("escapes a formula hidden behind Unicode whitespace (NBSP, ideographic space, vertical tab)", () => {
+    expect(toCsv([[" =1+1"]])).toBe("' =1+1");
+    expect(toCsv([["　@cmd"]])).toBe("'　@cmd");
+    expect(toCsv([["\u000b-2"]])).toBe("'\u000b-2");
+  });
 });

@@ -52,3 +52,8 @@ describe("auth", () => {
     expect(r).toMatchObject({ status: 429, body: { error: { code: "rate_limited" } } });
   });
 });
+
+it("accepts 100 concurrent registrations without rate limiting them", async () => {
+  const results = await Promise.all(Array.from({ length: 100 }, () => register(t, "Burst")));
+  expect(results.every((r) => typeof r.token === "string")).toBe(true);
+});

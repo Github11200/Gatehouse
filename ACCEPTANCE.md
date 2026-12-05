@@ -1,13 +1,13 @@
 # Gatehouse — Acceptance checklist
 
-Source: `SPEC.md` and Addendum A (`Teams`). Owner: spec-guard. Nothing is done until its line is ticked with evidence (test name or command output).
+Source: `SPEC.md`, Addendum A (`Teams`) and Addendum B (promo codes, fees/tax, seats, transfers). Owner: spec-guard. Nothing is done until its line is ticked with evidence (test name or command output).
 Format: `ID` — route — input → expected status + error code. Error body is always `{"error":{"code","message"}}`.
 Precedence when several problems apply: 401 → 404 → 403 → 400 → 409. Cross-tenant is always 404, never 403.
 
 Ambiguities resolved (simplest reading; copy into `DECISIONS.md`):
 - "Member" = owner or staff of that org. Non-member on any `/api/orgs/{orgId}/...` route → 404 `not_found`.
 - Unauthenticated on an authenticated route → 401 before any lookup.
-- Unknown JSON fields are ignored; wrong types / missing required fields → 400 `validation_error`.
+- Unknown top-level JSON body fields, wrong types and missing required fields → 400 `validation_error` (see DECISIONS.md "Unknown body fields").
 - "Any org member" for team reads means both org owners and org staff.
 - Team membership is independent from org role: an org owner remains an owner even if they belong to teams, and a staff member may belong to multiple teams.
 - Root team is level 1. Descendants add one level; a team with no parent is a root team.
@@ -21,10 +21,10 @@ Ambiguities resolved (simplest reading; copy into `DECISIONS.md`):
 ## MUST-HAVE
 
 ### A. Runtime contract and ops
-- [x] A1 — `docker compose up` from a clean checkout (no `.env`, no manual steps) → all services start. Evidence: lead report t112 — clean-start completed.
-- [x] A2 — `GET /api/health` → 200 `{"status":"ok"}` within 60 s of `docker compose up`, on `localhost:8080`. Evidence: lead report t112 — health in 12.2 s.
-- [x] A3 — create user+org+event+paid order, `docker compose restart` → all data still returned by GET routes. Evidence: lead report t112 — restart retained data.
-- [x] A4 — `docker compose down -v` then `up` → empty state (previously registered email registers again → 201). Evidence: lead report t112 — down -v reset verified.
+- [x] A1 — `docker compose up` from a clean checkout (no `.env`, no manual steps) → all services start. Evidence: final test 2026-12-05, `docker compose down -v` then `up`: all services healthy; live e2e 43/43 against it.
+- [x] A2 — `GET /api/health` → 200 `{"status":"ok"}` within 60 s of `docker compose up`, on `localhost:8080`. Evidence: final test 2026-12-05, `down -v` to health 200 in 12.0 s.
+- [x] A3 — create user+org+event+paid order, `docker compose restart` → all data still returned by GET routes. Evidence: final test 2026-12-05, data survives `docker compose restart`.
+- [x] A4 — `docker compose down -v` then `up` → empty state (previously registered email registers again → 201). Evidence: final test 2026-12-05, `down -v` empties the data.
 - [x] A5 — `docker-compose.yml` sets `ORDER_HOLD_SECONDS=600`, `WEBHOOK_RETRY_BASE_SECONDS=2`, `WEBHOOK_ALLOWED_HOSTS=` and the app reads all three (changing them changes behaviour). Evidence: `loads all three operational settings from the environment`; `releases inventory after the hold and refuses to pay or cancel the expired order`; `signs exact UTF-8 bytes and records exponential retries in the paginated history`.
 - [x] A6 — every non-2xx response on every route → body `{"error":{"code":<spec code>,"message":<string>}}`, `Content-Type: application/json`. Evidence: `returns JSON error envelopes and JSON content types across representative error statuses`; `rejects malformed bodies on every write route and invalid inputs on routes without bodies`.
 - [x] A7 — all timestamps in responses → UTC ISO 8601 ending in `Z`; all money fields integer cents. Evidence: `keeps response timestamps in UTC and money values as integer cents`; `creates a pending order, pays it, issues tickets and one ledger entry`; `merges event edits, recomputes UTC for a timezone change, and handles DST`.
@@ -193,7 +193,7 @@ Ambiguities resolved (simplest reading; copy into `DECISIONS.md`):
 - [x] T12 — Adding an existing team member returns 409 `already_member` regardless of the requested role; removing a non-member returns 404 `not_found`. Evidence: `test/teams.test.ts` — `enforces lead subtree, first and last team rules for others and self`.
 - [x] T13 — Removing a user from the org removes every team membership in that org; deleting a team removes every membership in that team. Evidence: `test/teams.test.ts` — `cascades memberships on team and org removal and isolates organizations`.
 - [x] T14 — Org owner with team memberships retains full org access; owner team membership changes no owner permission. Evidence: `test/teams-events.test.ts` — `enforces ancestry, membership transitions, foreign teams and lead move boundaries`; `test/teams-privileges.test.ts` — `limits refunds and the complete ledger summary to led events`.
-- [x] T15 — Staff who belong to no team retain existing full event access across the org, including event create/edit/publish/check-in/attendees/import/export/cover as applicable. Evidence: `test/teams-events.test.ts` — `enforces ancestry, membership transitions, foreign teams and lead move boundaries` (create/edit/publish assigned event before team membership, access returns after last-team removal); existing staff event-operation tests remain green in the 287-test suite; route coverage is centralized in `src/domain/teams.ts` and the event route guards.
+- [x] T15 — Staff who belong to no team retain existing full event access across the org, including event create/edit/publish/check-in/attendees/import/export/cover as applicable. Evidence: `test/teams-events.test.ts` — `enforces ancestry, membership transitions, foreign teams and lead move boundaries` (create/edit/publish assigned event before team membership, access returns after last-team removal); existing staff event-operation tests remain green in the 607-test suite; route coverage is centralized in `src/domain/teams.ts` and the event route guards.
 - [x] T16 — Staff who belong to at least one team can see/manage only events they cover; covering means `team_id=null`, or the event team is in the subtree of at least one team they belong to. Evidence: `test/teams-events.test.ts` — `enforces ancestry, membership transitions, foreign teams and lead move boundaries`; `assigns, filters and moves events without exposing hidden ones`; `test/teams-nested.test.ts` — `filters nested event access before pagination without restricting buyers`.
 - [x] T17 — Team `lead` additionally leads an event when the event team is in the subtree of a team where the user is `lead`; staff with `member` role has no lead-only access. A lead of a parent/ancestor does not lead sideways or up incorrectly. Evidence: `test/teams-privileges.test.ts` — `limits refunds and the complete ledger summary to led events` (child-led vs sibling/member/unteamed events); `test/teams-events.test.ts` — `assigns, filters and moves events without exposing hidden ones`.
 - [x] T18 — Access never flows upward or sideways: a member of `Toronto > Music` cannot see events assigned to `Toronto` or `Toronto > Sports`; they can see events assigned to Music or deeper descendants, plus no-team events. Evidence: `test/teams-events.test.ts` — `enforces ancestry, membership transitions, foreign teams and lead move boundaries`.
@@ -217,7 +217,7 @@ Ambiguities resolved (simplest reading; copy into `DECISIONS.md`):
 - [x] T36 — Teams/members routes paginate by the original list contract, and their results remain ordered oldest first with the default 50 and limit max 100. Evidence: `test/teams.test.ts` — `paginates teams and members with scoped cursors` (oldest-first and cursor order); `defaults to 50 and caps at 100 for both team and member lists` (101-record pages).
 
 ## NICE-TO-HAVE
-- [x] N1 — p95 < 500 ms at 50 concurrent clients on `GET /api/events`, `GET /api/events/{id}`, `GET /api/orders/{id}`, `GET /api/orgs/{orgId}/orders`, `GET .../attendees`, `GET .../ledger`, `POST .../orders` (100 events, 10k tickets, 5k ledger rows, default `limit`). Evidence: test/perf/README.md, two fresh-volume runs, 50 workers x 1,000 samples, 0 errors: every listed route p95 16-38 ms; order creation p95 64 ms spread, 384-433 ms when all 50 clients hit one ticket type (lock queueing).
+- [x] N1 — p95 < 500 ms at 50 concurrent clients on `GET /api/events`, `GET /api/events/{id}`, `GET /api/orders/{id}`, `GET /api/orgs/{orgId}/orders`, `GET .../attendees`, `GET .../ledger`, `POST .../orders` (100 events, 10k tickets, 5k ledger rows, default `limit`). Evidence: final test 2026-12-05, `test/perf/load.ts`, 50 workers x 1,000 samples per route, 0 errors. p95 ms: public events 37.11, event detail 13.67, order detail 23.14, org orders 48.65, attendees 35.14, ledger 52.74, order create 51.33 (spread) and 403.56 (all on one ticket type: lock queueing, thin margin).
 - [x] N2 — seed script for the N1 dataset plus a p95 measurement. Evidence: `contains the required submission and run-note artifacts` (checks `test/perf/seed.sql` and `test/perf/load.ts`).
 - [ ] N3 — early final commit (speed points; only counts at ≥80% hidden tests). **Final commit made once the gate is green; see git log.**
 
@@ -247,121 +247,121 @@ Source: Addendum B (`Promo codes, transfers, seats and fees`). Owner: spec-guard
 
 ### Promo codes
 Verification: `test/promo.test.ts` covers organizer permissions, validation, redemptions before and after the expiry sweep, and idempotency; `test/seats.test.ts` verifies promotion without a promo code.
-- [x] PB1 — `POST /api/orgs/{orgId}/events/{eventId}/promo-codes` owner/staff valid body → 201 `{promo_code}` with `id`, `redemptions` (0), `created_at`; non-member/foreign event → 404 `not_found`; staff without event coverage → 404 `not_found`.
-- [x] PB2 — `GET /api/orgs/{orgId}/events/{eventId}/promo-codes` owner/staff → 200 paginated list (oldest first, default 50, max 100).
-- [x] PB3 — `PATCH /api/orgs/{orgId}/events/{eventId}/promo-codes/{promoId}` any of `max_redemptions`/`ends_at`/`active` → 200 `{promo_code}`.
-- [x] PB4 — `POST .../promo-codes` `code` 4–32 chars letters/digits/hyphens, matched case-insensitively, returned upper case; bad charset or length → 400 `validation_error`.
-- [x] PB5 — `POST .../promo-codes` `code` duplicate within the event (case-insensitive) → 409 `promo_code_taken`.
-- [x] PB6 — `POST .../promo-codes` missing/invalid `discount_type` (not `percent`/`amount`), or `discount_value` outside 1–100 for `percent` or below 1 for `amount` → 400 `validation_error`.
-- [x] PB7 — `POST .../promo-codes` `ticket_type_ids` naming another event's ticket type → 400; omitted/empty means all ticket types of the event.
-- [x] PB8 — `POST .../promo-codes` `ends_at` not after `starts_at` → 400 `validation_error`; `max_redemptions` below 1 → 400.
-- [x] PB9 — `PATCH .../promo-codes/{promoId}` any field other than `max_redemptions`/`ends_at`/`active` (e.g. `code`, `discount_value`) → 400.
-- [x] PB10 — `PATCH .../promo-codes/{promoId}` lowering `max_redemptions` below current `redemptions` → 409 `max_redemptions_below_used`.
-- [x] PB11 — no delete route for promo codes; deactivation is `PATCH active:false`, and an inactive code is unusable.
-- [x] PB12 — `POST /api/events/{eventId}/orders` `promo_code` that does not exist for this event → 400 `invalid_promo_code`.
-- [x] PB13 — `POST .../orders` `promo_code` that is inactive → 400 `invalid_promo_code` (identical message to PB12/PB14/PB15).
-- [x] PB14 — `POST .../orders` `promo_code` outside its `starts_at`/`ends_at` window → 400 `invalid_promo_code` (identical message).
-- [x] PB15 — `POST .../orders` `promo_code` that applies to no ticket type in the order → 400 `invalid_promo_code` (identical message).
-- [x] PB16 — `POST .../orders` `promo_code` that has reached `max_redemptions` → 409 `promo_code_exhausted`.
-- [x] PB17 — `POST .../orders` same user, same code, when their first order is `pending` or was paid → 409 `promo_code_already_used` (one redemption per user per code).
-- [x] PB18 — each order with a code counts as exactly one redemption regardless of ticket count, counted from order creation.
-- [x] PB19 — order with a code expires or is cancelled before payment → redemption released (`redemptions` −1, user may use the code again).
-- [x] PB20 — refund of a paid order with a code → redemption NOT released.
-- [x] PB21 — `POST .../orders` same `Idempotency-Key` with a different `promo_code`, or with a code where the original had none → 409 `idempotency_conflict`; a true replay returns the original response and does not re-count the redemption.
-- [x] PB22 — waitlist promotions never apply a promo code.
+- [x] PB1 — `POST /api/orgs/{orgId}/events/{eventId}/promo-codes` owner/staff valid body → 201 `{promo_code}` with `id`, `redemptions` (0), `created_at`; non-member/foreign event → 404 `not_found`; staff without event coverage → 404 `not_found`. Evidence: test/promo.test.ts `only allows staff to manage promo codes for events their team covers`; test/edge-promo.test.ts `defaults active to true, max_redemptions to null, and returns id/redemptions/created_at`
+- [x] PB2 — `GET /api/orgs/{orgId}/events/{eventId}/promo-codes` owner/staff → 200 paginated list (oldest first, default 50, max 100). Evidence: test/promo.test.ts `creates, lists, paginates, edits, validates, and scopes codes to the event`
+- [x] PB3 — `PATCH /api/orgs/{orgId}/events/{eventId}/promo-codes/{promoId}` any of `max_redemptions`/`ends_at`/`active` → 200 `{promo_code}`. Evidence: test/promo.test.ts `creates, lists, paginates, edits, validates, and scopes codes to the event`
+- [x] PB4 — `POST .../promo-codes` `code` 4–32 chars letters/digits/hyphens, matched case-insensitively, returned upper case; bad charset or length → 400 `validation_error`. Evidence: test/edge-promo.test.ts `accepts 4- and 32-character codes, rejects 33`; `rejects codes with characters other than letters, digits and hyphens`; `matches the code case-insensitively and reports it in upper case`
+- [x] PB5 — `POST .../promo-codes` `code` duplicate within the event (case-insensitive) → 409 `promo_code_taken`. Evidence: test/edge-promo.test.ts `returns 409 promo_code_taken for the same code in a different case`
+- [x] PB6 — `POST .../promo-codes` missing/invalid `discount_type` (not `percent`/`amount`), or `discount_value` outside 1–100 for `percent` or below 1 for `amount` → 400 `validation_error`. Evidence: test/edge-promo.test.ts `validates percent bounds 0/1/100/101`; `rejects amount 0, negative, fractional and string discount values`; `rejects an unknown discount_type and missing required fields`
+- [x] PB7 — `POST .../promo-codes` `ticket_type_ids` naming another event's ticket type → 400; omitted/empty means all ticket types of the event. Evidence: test/edge-promo.test.ts `rejects a mix of own and foreign ticket type ids, and an unknown id`
+- [x] PB8 — `POST .../promo-codes` `ends_at` not after `starts_at` → 400 `validation_error`; `max_redemptions` below 1 → 400. Evidence: test/edge-promo.test.ts `rejects ends_at equal to starts_at`; test/promo.test.ts `creates, lists, paginates, edits, validates, and scopes codes to the event` (`max_redemptions: 0` → 400)
+- [x] PB9 — `PATCH .../promo-codes/{promoId}` any field other than `max_redemptions`/`ends_at`/`active` (e.g. `code`, `discount_value`) → 400. Evidence: test/edge-promo.test.ts `rejects every field other than max_redemptions, ends_at and active`
+- [x] PB10 — `PATCH .../promo-codes/{promoId}` lowering `max_redemptions` below current `redemptions` → 409 `max_redemptions_below_used`. Evidence: test/promo.test.ts `rejects ineligible and out-of-window codes, and cannot lower the cap below usage`
+- [x] PB11 — no delete route for promo codes; deactivation is `PATCH active:false`, and an inactive code is unusable. Evidence: test/promo.test.ts `creates, lists, paginates, edits, validates, and scopes codes to the event` (DELETE → 404); test/edge-promo.test.ts `deactivating makes the code invalid and reactivating restores it`
+- [x] PB12 — `POST /api/events/{eventId}/orders` `promo_code` that does not exist for this event → 400 `invalid_promo_code`. Evidence: test/edge-promo.test.ts `rejects another event's code and malformed codes as invalid_promo_code`
+- [x] PB13 — `POST .../orders` `promo_code` that is inactive → 400 `invalid_promo_code` (identical message to PB12/PB14/PB15). Evidence: test/edge-promo.test.ts `deactivating makes the code invalid and reactivating restores it`
+- [x] PB14 — `POST .../orders` `promo_code` outside its `starts_at`/`ends_at` window → 400 `invalid_promo_code` (identical message). Evidence: test/edge-promo.test.ts `rejects an ended window with the same message as an unknown code`
+- [x] PB15 — `POST .../orders` `promo_code` that applies to no ticket type in the order → 400 `invalid_promo_code` (identical message). Evidence: test/edge-promo.test.ts `returns 400 when the code applies to no ticket type in the order, holding nothing`
+- [x] PB16 — `POST .../orders` `promo_code` that has reached `max_redemptions` → 409 `promo_code_exhausted`. Evidence: test/promo.test.ts `serializes concurrent buyers against the last redemption`; test/edge-promo.test.ts `20 parallel orders by different users with max_redemptions=5: exactly 5 succeed`
+- [x] PB17 — `POST .../orders` same user, same code, when their first order is `pending` or was paid → 409 `promo_code_already_used` (one redemption per user per code). Evidence: test/edge-promo.test.ts `returns promo_code_already_used while the user's first order is paid`; `10 parallel orders by one user with different keys: exactly 1 succeeds`
+- [x] PB18 — each order with a code counts as exactly one redemption regardless of ticket count, counted from order creation. Evidence: test/edge-promo.test.ts `counts one redemption per order however many tickets it has`
+- [x] PB19 — order with a code expires or is cancelled before payment → redemption released (`redemptions` −1, user may use the code again). Evidence: test/promo.test.ts `releases an expired redemption so the same buyer can use its code again`; `redeems once per pending/paid order, releases pending cancellation, and preserves idempotency`
+- [x] PB20 — refund of a paid order with a code → redemption NOT released. Evidence: test/promo.test.ts `releases pending redemptions on event cancellation, but never releases a paid/refunded one`
+- [x] PB21 — `POST .../orders` same `Idempotency-Key` with a different `promo_code`, or with a code where the original had none → 409 `idempotency_conflict`; a true replay returns the original response and does not re-count the redemption. Evidence: test/promo.test.ts `replays orders without a promo, but treats adding a code as a different idempotent request`; test/edge-promo.test.ts `does not count concurrent replays as redemptions`
+- [x] PB22 — waitlist promotions never apply a promo code. Evidence: test/edge-promo.test.ts `never applies a promo code to a waitlist promotion`
 
 ### Fees & tax
 Verification: `test/fees-tax.test.ts` covers validation, frozen pricing, legacy data, and ledger/refunds; `test/unit/pricing.test.ts` covers rounding and discount formulas; `test/transfers.test.ts` covers an eligible discounted seat at checkout.
-- [x] FT1 — ticket type `fee_cents` integer 0–100,000,000, defaults 0, settable on create and `PATCH`; out of range/non-int → 400 `validation_error`.
-- [x] FT2 — event `tax_rate_bps` integer 0–2,500, defaults 0, settable on create and `PATCH`; out of range/non-int → 400 `validation_error`.
-- [x] FT3 — each ticket stores `price_paid_cents`, `fee_cents`, `tax_cents` fixed at order creation; they never change afterwards.
-- [x] FT4 — `price_paid_cents` = ticket type `price_cents` minus promo discount (eligible types only).
-- [x] FT5 — `tax_cents` = `(price_paid_cents + fee_cents) × tax_rate_bps / 10000`, rounded to nearest cent with halves rounded up.
-- [x] FT6 — promo discount per ticket = `floor(price_cents × discount_value / 100)` for `percent`, `min(discount_value, price_cents)` for `amount`, applied only to eligible ticket types.
-- [x] FT7 — promo codes never discount `fee_cents`.
-- [x] FT8 — order response returns `subtotal_cents`, `discount_cents`, `fees_cents`, `tax_cents`, `total_cents`, each summed over the order's tickets, with `total_cents = subtotal_cents − discount_cents + fees_cents + tax_cents`.
-- [x] FT9 — an order is free (immediate `paid`, no ledger entry) only when `total_cents` is 0; a ticket with price 0 but a nonzero fee is not free and must be paid.
-- [x] FT10 — changing a ticket type's price or fee, or an event's tax rate, never changes orders that already exist.
-- [x] FT11 — public ticket type responses include `fee_cents`; public event responses include `tax_rate_bps`.
-- [x] FT12 — tickets issued by CSV import have `price_paid_cents`, `fee_cents`, `tax_cents` all 0.
-- [x] FT13 — a refund returns `price_paid_cents + tax_cents` per ticket; fees are not refunded.
-- [x] FT14 — cancelling an event refunds `price_paid_cents + fee_cents + tax_cents` per ticket (fees included).
-- [x] FT15 — each void ticket records cumulative `refunded_cents`; a refund's `amount_cents` is the sum of what that refund returns for each ticket.
-- [x] FT16 — a `payment` ledger entry equals the order's `total_cents`.
-- [x] FT17 — `GET .../ledger` `summary` gains `fees_cents` and `tax_cents`: fees and tax charged and not refunded.
-- [x] FT18 — ledger `gross_cents` = total of every order ever paid; `refunded_cents` = sum of `refunded_cents` over every void ticket; `net_cents = gross_cents − refunded_cents`.
+- [x] FT1 — ticket type `fee_cents` integer 0–100,000,000, defaults 0, settable on create and `PATCH`; out of range/non-int → 400 `validation_error`. Evidence: test/fees-tax.test.ts `defaults fees and tax to zero and validates their ranges on create and edit`; test/edge-money.test.ts `accepts fee_cents 0 and 100,000,000 on create and shows fee_cents publicly`
+- [x] FT2 — event `tax_rate_bps` integer 0–2,500, defaults 0, settable on create and `PATCH`; out of range/non-int → 400 `validation_error`. Evidence: test/fees-tax.test.ts `defaults fees and tax to zero and validates their ranges on create and edit`; test/edge-money.test.ts `accepts tax_rate_bps 0 and 2500 on create and rejects 2501 and a numeric string`
+- [x] FT3 — each ticket stores `price_paid_cents`, `fee_cents`, `tax_cents` fixed at order creation; they never change afterwards. Evidence: test/fees-tax.test.ts `snapshots fees and rounded tax, retains fees on refund, and refunds remaining fees on cancellation`
+- [x] FT4 — `price_paid_cents` = ticket type `price_cents` minus promo discount (eligible types only). Evidence: test/edge-promo.test.ts `discounts only eligible ticket types in a mixed order`
+- [x] FT5 — `tax_cents` = `(price_paid_cents + fee_cents) × tax_rate_bps / 10000`, rounded to nearest cent with halves rounded up. Evidence: test/unit/pricing.test.ts `rounds an exact half up`; test/edge-money.test.ts `sums per-ticket rounded tax rather than rounding the order total`
+- [x] FT6 — promo discount per ticket = `floor(price_cents × discount_value / 100)` for `percent`, `min(discount_value, price_cents)` for `amount`, applied only to eligible ticket types. Evidence: test/edge-promo.test.ts `floors percent discounts per ticket`; `caps amount discounts at the price and never discounts the fee`
+- [x] FT7 — promo codes never discount `fee_cents`. Evidence: test/unit/pricing.test.ts `taxes the discounted price but never discounts the fee`; test/edge-promo.test.ts `caps amount discounts at the price and never discounts the fee`
+- [x] FT8 — order response returns `subtotal_cents`, `discount_cents`, `fees_cents`, `tax_cents`, `total_cents`, each summed over the order's tickets, with `total_cents = subtotal_cents − discount_cents + fees_cents + tax_cents`. Evidence: test/edge-money.test.ts `keeps total = subtotal - discount + fees + tax with a percent promo across two ticket types`
+- [x] FT9 — an order is free (immediate `paid`, no ledger entry) only when `total_cents` is 0; a ticket with price 0 but a nonzero fee is not free and must be paid. Evidence: test/fees-tax.test.ts `requires payment for a zero-price ticket with a fee and imports tickets with no charge`; test/edge-promo.test.ts `100 percent with no fee makes the order free and paid immediately`
+- [x] FT10 — changing a ticket type's price or fee, or an event's tax rate, never changes orders that already exist. Evidence: test/edge-money.test.ts `never changes a paid order or its later refund after price, fee and tax edits`
+- [x] FT11 — public ticket type responses include `fee_cents`; public event responses include `tax_rate_bps`. Evidence: test/edge-money.test.ts `accepts fee_cents 0 and 100,000,000 on create and shows fee_cents publicly`; test/fees-tax.test.ts `defaults fees and tax to zero and validates their ranges on create and edit`
+- [x] FT12 — tickets issued by CSV import have `price_paid_cents`, `fee_cents`, `tax_cents` all 0. Evidence: test/edge-money.test.ts `issues CSV-imported tickets at 0 and refunds 0 for them when the event is cancelled`
+- [x] FT13 — a refund returns `price_paid_cents + tax_cents` per ticket; fees are not refunded. Evidence: test/edge-money.test.ts `refunds a whole order as price_paid + tax per ticket, keeping fees`
+- [x] FT14 — cancelling an event refunds `price_paid_cents + fee_cents + tax_cents` per ticket (fees included). Evidence: test/fees-tax.test.ts `returns retained fees when an already fully refunded order's event is cancelled`
+- [x] FT15 — each void ticket records cumulative `refunded_cents`; a refund's `amount_cents` is the sum of what that refund returns for each ticket. Evidence: test/fees-tax.test.ts `snapshots fees and rounded tax, retains fees on refund, and refunds remaining fees on cancellation`; `still writes a refund ledger entry when refunding a price-0 ticket whose fee is kept`
+- [x] FT16 — a `payment` ledger entry equals the order's `total_cents`. Evidence: test/edge-money.test.ts `treats price 0 with a fee as not free: pending, then one ledger payment equal to the total`
+- [x] FT17 — `GET .../ledger` `summary` gains `fees_cents` and `tax_cents`: fees and tax charged and not refunded. Evidence: test/edge-money.test.ts `balances the ledger summary across a partial refund, an untouched order and an event cancel`
+- [x] FT18 — ledger `gross_cents` = total of every order ever paid; `refunded_cents` = sum of `refunded_cents` over every void ticket; `net_cents = gross_cents − refunded_cents`. Evidence: test/edge-money.test.ts `balances the ledger summary across a partial refund, an untouched order and an event cancel`
 
 ### Reserved seats
 Verification: `test/seats.test.ts` covers seat inventory, waitlist, import, and check-in; `test/review-inventory-regressions.test.ts` covers waitlist priority before the expiry sweep; `test/transfers.test.ts` covers seat preservation, attendees, and export.
-- [x] RS1 — `POST .../ticket-types` with `seats` (1–5,000 labels) → 201 `seated:true`, `quantity` = seat count, `remaining` = available seats.
-- [x] RS2 — seat labels 1–10 chars letters/digits/hyphens, unique within the ticket type, matched case-insensitively, returned as created; bad/duplicate label → 400 `validation_error`.
-- [x] RS3 — `POST .../ticket-types` sending both `seats` and `quantity`, or neither → 400.
-- [x] RS4 — `PATCH .../ticket-types/{ttId}` with `seats` or `quantity` on a seated type → 400 (seats are immutable after create).
-- [x] RS5 — ticket type responses include `seated` (`true`/`false`); unseated types report `seated:false`.
-- [x] RS6 — `GET /api/events/{eventId}/ticket-types/{ttId}/seats` anyone, published event → 200 paginated `{label,status}` in creation order; draft/unknown event → 404 `not_found`.
-- [x] RS7 — seat `status` is `available`/`held`/`sold`; seats freed by refund/expiry/cancellation become `available` again unless the waitlist takes them first.
-- [x] RS8 — order line for a seated type sends `seats: [...]` instead of `quantity`; its quantity is the number of seats.
-- [x] RS9 — order line sending `quantity` for a seated type, `seats` for an unseated type, an unknown label, or the same seat twice in one order → 400 `validation_error`.
-- [x] RS10 — order where any requested seat is not available → nothing held, 409 `seat_unavailable`.
-- [x] RS11 — `max_per_order` counts seats.
-- [x] RS12 — idempotency: the order of seats within a line does not make the body different.
-- [x] RS13 — each ticket of a seated type has a `seat` label; tickets of unseated types have `seat: null`.
-- [x] RS14 — concurrent orders for overlapping seats → each seat goes to at most one order, no seat held or sold twice, every request gets a normal response (never 500 or timeout).
-- [x] RS15 — waitlist: a freed seat goes to the first person in line as a `pending` order for that seat.
-- [x] RS16 — CSV import rows for a seated ticket type are invalid and reported in `errors`, nothing created for them.
-- [x] RS17 — a transferred ticket keeps its seat.
-- [x] RS18 — check-in, attendee lists and CSV exports show each ticket's `seat`; the CSV export gains a `seat` column after `ticket_type`.
+- [x] RS1 — `POST .../ticket-types` with `seats` (1–5,000 labels) → 201 `seated:true`, `quantity` = seat count, `remaining` = available seats. Evidence: test/edge-seats.test.ts `accepts a single seat: seated true, quantity 1, remaining 1`; `accepts exactly 5000 seats and rejects 5001`
+- [x] RS2 — seat labels 1–10 chars letters/digits/hyphens, unique within the ticket type, matched case-insensitively, returned as created; bad/duplicate label → 400 `validation_error`. Evidence: test/edge-seats.test.ts `accepts labels of length 1 and 10 and rejects length 0 and 11`; `rejects exact and case-insensitive duplicate labels`
+- [x] RS3 — `POST .../ticket-types` sending both `seats` and `quantity`, or neither → 400. Evidence: test/edge-seats.test.ts `rejects both seats and quantity even when they agree, and neither`
+- [x] RS4 — `PATCH .../ticket-types/{ttId}` with `seats` or `quantity` on a seated type → 400 (seats are immutable after create). Evidence: test/edge-seats.test.ts `rejects PATCH with seats or quantity on a seated type but allows other fields`
+- [x] RS5 — ticket type responses include `seated` (`true`/`false`); unseated types report `seated:false`. Evidence: test/edge-seats.test.ts `reports seated: false for unseated types`
+- [x] RS6 — `GET /api/events/{eventId}/ticket-types/{ttId}/seats` anyone, published event → 200 paginated `{label,status}` in creation order; draft/unknown event → 404 `not_found`. Evidence: test/edge-seats.test.ts `is public for published events and 404 for draft events`; `lists seats in creation order, not alphabetical order`; `paginates: default 50, limit capped at 100, cursor walks every seat once`
+- [x] RS7 — seat `status` is `available`/`held`/`sold`; seats freed by refund/expiry/cancellation become `available` again unless the waitlist takes them first. Evidence: test/edge-seats.test.ts `frees a cancelled hold back to available when nobody waits`; `frees only the refunded seat of a two-seat order`
+- [x] RS8 — order line for a seated type sends `seats: [...]` instead of `quantity`; its quantity is the number of seats. Evidence: test/edge-seats.test.ts `matches labels ignoring case and issues tickets with the label as created`
+- [x] RS9 — order line sending `quantity` for a seated type, `seats` for an unseated type, an unknown label, or the same seat twice in one order → 400 `validation_error`. Evidence: test/edge-seats.test.ts `returns validation_error for quantity on a seated type and seats on an unseated one`; `returns validation_error for an unknown label and holds nothing`; `returns validation_error for the same seat twice in one line (any case)`
+- [x] RS10 — order where any requested seat is not available → nothing held, 409 `seat_unavailable`. Evidence: test/edge-seats.test.ts `on 409 seat_unavailable holds none of the other requested seats`
+- [x] RS11 — `max_per_order` counts seats. Evidence: test/edge-seats.test.ts `counts seats against max_per_order, including seats split across lines`
+- [x] RS12 — idempotency: the order of seats within a line does not make the body different. Evidence: test/edge-seats.test.ts `replays the same order for the same seats in a different order and case`
+- [x] RS13 — each ticket of a seated type has a `seat` label; tickets of unseated types have `seat: null`. Evidence: test/edge-seats.test.ts `mixes seated and unseated lines: seated tickets carry the label, unseated ones seat null`
+- [x] RS14 — concurrent orders for overlapping seats → each seat goes to at most one order, no seat held or sold twice, every request gets a normal response (never 500 or timeout). Evidence: test/edge-seats.test.ts `20 parallel orders for overlapping seats: every seat held at most once, only 201 or 409`; live: test/live-concurrency.test.ts `never double-holds overlapping pairs of seats across twenty buyers`
+- [x] RS15 — waitlist: a freed seat goes to the first person in line as a `pending` order for that seat. Evidence: test/edge-seats.test.ts `gives a refunded seat to the first waiter only, as a pending order for that seat with fee and tax`
+- [x] RS16 — CSV import rows for a seated ticket type are invalid and reported in `errors`, nothing created for them. Evidence: test/seats.test.ts `reports seated CSV rows as errors without issuing tickets`
+- [x] RS17 — a transferred ticket keeps its seat. Evidence: test/transfers.test.ts `preserves a discounted, taxed seat through transfer, export, and refund`
+- [x] RS18 — check-in, attendee lists and CSV exports show each ticket's `seat`; the CSV export gains a `seat` column after `ticket_type`. Evidence: test/transfers.test.ts `preserves a discounted, taxed seat through transfer, export, and refund`
 
 ### Transfers
 Verification: `test/transfers.test.ts` covers holder access, transfer limits, check-in/refund races, and webhook redaction.
 
-- [x] TR1 — `POST /api/tickets/{ticketId}/transfer` by current holder `{to_email}` → 200 `{ticket}` with `holder_email=to_email`, `transfer_count` +1, the same `id`, order, seat and cost fields. The new code is available to the recipient via `GET`, per TR11.
-- [x] TR2 — `GET /api/tickets/{ticketId}` by current holder → 200 `{ticket}`.
-- [x] TR3 — transfer or `GET /api/tickets/{ticketId}` by anyone who is not the current holder (holder_email matched case-insensitively), including the original buyer after the ticket is passed on → 404 `not_found`.
-- [x] TR4 — transfer of a void ticket → 409 `ticket_void`; of a checked-in ticket → 409 `ticket_checked_in` (only a `valid` ticket transfers).
-- [x] TR5 — transfer when the event is not published or has already started → 409 `transfer_closed`.
-- [x] TR6 — transfer with `to_email` not a valid email, or equal to the current holder's email → 400 (recipient needs no account).
-- [x] TR7 — a 4th transfer of a ticket → 409 `transfer_limit_reached` (at most 3 transfers).
-- [x] TR8 — after a transfer the old `code` stops working at once; check-in with the old code → 404 `not_found`.
-- [x] TR9 — the new holder sees the ticket in `GET /api/me/tickets`; the previous holder no longer does.
-- [x] TR10 — a transfer fires a `ticket.transferred` webhook whose `data` holds the ticket without its `code`, plus `from_email` and `to_email`.
-- [x] TR11 — after a transfer only the new holder and the org's owners/staff may see the new `code`.
-- [x] TR12 — `GET /api/orders/{orderId}` and `GET /api/me/orders` still show the buyer every ticket of their order but omit `code` for tickets now held by someone else, while still showing `holder_email`.
-- [x] TR13 — attendee lists and CSV exports show the current holder.
-- [x] TR14 — race transfer vs check-in with the old code → exactly one wins: either checked in and transfer → 409 `ticket_checked_in`, or transferred and check-in → 404.
-- [x] TR15 — race transfer vs refund → exactly one wins: either void and transfer → 409 `ticket_void`, or transferred and then refunded.
-- [x] TR16 — race two transfers of the same ticket → exactly one succeeds (200), the other → 404 (caller is no longer the holder).
-- [x] TR17 — a refund of a transferred ticket still goes to the order's buyer; the ticket becomes `void` for its new holder.
+- [x] TR1 — `POST /api/tickets/{ticketId}/transfer` by current holder `{to_email}` → 200 `{ticket}` with `holder_email=to_email`, `transfer_count` +1, the same `id`, order, seat and cost fields. The new code is available to the recipient via `GET`, per TR11. Evidence: test/transfers.test.ts `moves holder and code, preserves the ticket, hides the buyer's code, and emits a code-free webhook`
+- [x] TR2 — `GET /api/tickets/{ticketId}` by current holder → 200 `{ticket}`. Evidence: test/transfers.test.ts `moves holder and code, preserves the ticket, hides the buyer's code, and emits a code-free webhook`
+- [x] TR3 — transfer or `GET /api/tickets/{ticketId}` by anyone who is not the current holder (holder_email matched case-insensitively), including the original buyer after the ticket is passed on → 404 `not_found`. Evidence: test/edge-transfers.test.ts `returns 404 to the original buyer trying to transfer again after passing the ticket on`; `matches the holder case-insensitively: a recipient stored in upper case can transfer onward`
+- [x] TR4 — transfer of a void ticket → 409 `ticket_void`; of a checked-in ticket → 409 `ticket_checked_in` (only a `valid` ticket transfers). Evidence: test/transfers.test.ts `returns state conflicts for checked-in, void and closed tickets`
+- [x] TR5 — transfer when the event is not published or has already started → 409 `transfer_closed`. Evidence: test/edge-transfers.test.ts `returns 409 transfer_closed on a draft event`; `returns 409 transfer_closed once the event has started, and allows it just before`
+- [x] TR6 — transfer with `to_email` not a valid email, or equal to the current holder's email → 400 (recipient needs no account). Evidence: test/transfers.test.ts `rejects non-holders before body validation, validates recipients, and caps transfers at three`; test/edge-transfers.test.ts `accepts a recipient without an account, who then sees the ticket and code after registering`
+- [x] TR7 — a 4th transfer of a ticket → 409 `transfer_limit_reached` (at most 3 transfers). Evidence: test/transfers.test.ts `rejects non-holders before body validation, validates recipients, and caps transfers at three`
+- [x] TR8 — after a transfer the old `code` stops working at once; check-in with the old code → 404 `not_found`. Evidence: test/edge-transfers.test.ts `the new code checks in; the old code stays 404; a checked-in ticket can't move`
+- [x] TR9 — the new holder sees the ticket in `GET /api/me/tickets`; the previous holder no longer does. Evidence: test/transfers.test.ts `moves holder and code, preserves the ticket, hides the buyer's code, and emits a code-free webhook`
+- [x] TR10 — a transfer fires a `ticket.transferred` webhook whose `data` holds the ticket without its `code`, plus `from_email` and `to_email`. Evidence: test/edge-transfers.test.ts `records one code-free ticket.transferred event per hop with the right from/to emails`
+- [x] TR11 — after a transfer only the new holder and the org's owners/staff may see the new `code`. Evidence: test/edge-transfers.test.ts `owner and staff see the new code on GET /orders/{id}; attendee list shows the holder without a code (DECISIONS)`
+- [x] TR12 — `GET /api/orders/{orderId}` and `GET /api/me/orders` still show the buyer every ticket of their order but omit `code` for tickets now held by someone else, while still showing `holder_email`. Evidence: test/edge-transfers.test.ts `only the transferred ticket of a multi-ticket order loses its code for the buyer`
+- [x] TR13 — attendee lists and CSV exports show the current holder. Evidence: test/transfers.test.ts `preserves a discounted, taxed seat through transfer, export, and refund`
+- [x] TR14 — race transfer vs check-in with the old code → exactly one wins: either checked in and transfer → 409 `ticket_checked_in`, or transferred and check-in → 404. Evidence: test/edge-transfers.test.ts `transfer vs check-in with the old code: exactly one wins, state matches the winner`; live: test/live-concurrency.test.ts transfer vs check-in
+- [x] TR15 — race transfer vs refund → exactly one wins: either void and transfer → 409 `ticket_void`, or transferred and then refunded. Evidence: test/edge-transfers.test.ts `transfer vs refund: refund always 201, transfer is 200 (then refunded) or 409 ticket_void`; live: test/live-concurrency.test.ts transfer vs refund
+- [x] TR16 — race two transfers of the same ticket → exactly one succeeds (200), the other → 404 (caller is no longer the holder). Evidence: test/edge-transfers.test.ts `two transfers of the same ticket: exactly one 200, the other 404, one webhook event`
+- [x] TR17 — a refund of a transferred ticket still goes to the order's buyer; the ticket becomes `void` for its new holder. Evidence: test/edge-transfers.test.ts `refunding a transferred ticket pays the buyer: order and ledger belong to the buyer, ticket is void for the holder`
 
 ## SECURITY & CORRECTNESS INVARIANTS
 
 Each line restates an invariant from the hackathon security/correctness block. The parenthetical names the existing test that covers it, or marks it a gap. Precedence and cross-tenant rule as above.
 
-- [ ] SEC1 — cross-tenant access is always 404, never 403. (covered: `test/orgs.test.ts` — `applies 401, 404, 403 and 400 in order without crossing org boundaries`; `test/security.test.ts`)
-- [ ] SEC2 — error precedence is 401 → 404 → 403 → 400 → 409. (covered: `test/orgs.test.ts` — `applies 401, 404, 403 and 400 in order without crossing org boundaries`; `test/refunds.test.ts`, `test/cancel.test.ts`)
-- [ ] SEC3 — IDs are opaque/unguessable and ticket codes carry ≥128 bits of randomness. (covered: `test/security.test.ts` — `issues distinct opaque IDs and ticket codes with at least 128 bits of random-byte capacity`)
-- [ ] SEC4 — passwords stored only with bcrypt/scrypt/argon2, never plaintext. (covered: `test/security.test.ts` — `stores scrypt hashes, enforces password bounds, expires sessions and resets the login window`)
-- [ ] SEC5 — login failure message is identical whether the email exists or not. (covered: `test/auth.test.ts` — `login failure message is identical for unknown and known emails`)
-- [ ] SEC6 — more than 10 failed logins for one email in 60s → 429 even with the right password. (covered: `test/auth.test.ts` — `rate limits after 10 failures even with the right password`)
-- [ ] SEC7 — tokens expire after 24h. (covered: `test/security.test.ts` — `stores scrypt hashes, enforces password bounds, expires sessions and resets the login window`)
-- [ ] SEC8 — logout revokes tokens. (covered: `test/auth.test.ts` — `registers, reads /me, logs out`)
-- [ ] SEC9 — never store or log full card numbers; only `card_last4`. (covered: `test/security.test.ts` — `keeps passwords, tokens, webhook secrets and full cards out of logs and stores only card_last4`)
-- [ ] SEC10 — never log passwords, tokens or webhook secrets. (covered: `test/security.test.ts` — `keeps passwords, tokens, webhook secrets and full cards out of logs and stores only card_last4`)
-- [ ] SEC11 — webhooks block SSRF at registration and at delivery (DNS rebinding). (covered: `test/webhooks.test.ts` — `rejects private IPs and hostnames without an exact allow-list match`, `rechecks target policy at delivery and records no response for a blocked target`; `test/unit/ssrf.test.ts`)
-- [ ] SEC12 — webhooks allow only exact case-insensitive `WEBHOOK_ALLOWED_HOSTS` hosts. (covered: `test/webhooks.test.ts` — `matches exactly, ignoring case and IPv6 brackets`)
-- [ ] SEC13 — webhooks never follow redirects. (covered: `test/webhooks.test.ts` — `records a redirect as failure and only retries the original URL`)
-- [ ] SEC14 — webhook delivery has a 5s timeout. (covered: `test/webhooks.test.ts` — `dispatches asynchronously, aborts after five seconds and stops after five attempts for one event`)
-- [ ] SEC15 — webhooks retry up to 5 attempts with exponential backoff. (covered: `test/webhooks.test.ts` — `dispatches asynchronously, aborts after five seconds and stops after five attempts for one event`, `signs exact UTF-8 bytes and records exponential retries in the paginated history`)
-- [ ] SEC16 — webhooks deliver exactly once (one logical delivery per subscribed webhook, across restart). (covered: `test/webhooks.test.ts` — `recovers a persisted lease only after expiry and delivers once with two dispatchers`)
-- [ ] SEC17 — webhooks sign HMAC-SHA256 of timestamp + '.' + raw body. (covered: `test/webhooks.test.ts` — `signs exact UTF-8 bytes and records exponential retries in the paginated history`)
-- [x] SEC18 — webhooks never send ticket codes. (verified in `test/webhooks.test.ts`, `test/transfers.test.ts`, and `test/checkin.test.ts`)
-- [ ] SEC19 — attendee search matches `%` and `_` literally via parameterised queries. (covered: `test/attendees.test.ts` — `paginates literal case-insensitive name and email matches for staff`; `test/security.test.ts`)
-- [ ] SEC20 — CSV export is formula-injection safe. (covered: `test/attendees.test.ts` — `exports 10,000 tickets in every status, escapes spreadsheet formulas and omits codes`; `test/regressions/b7-csv-formula.test.ts`; `test/unit/csv.test.ts`)
-- [ ] SEC21 — cover images validated by file contents, not filename. (covered: `test/covers.test.ts` — `serves only published covers and allows staff to upload and replace byte-sniffed images`; `test/unit/image.test.ts`; `test/regressions/b8-image-structure.test.ts`)
-- [ ] SEC22 — CSV over 1MB or 1000 rows and covers over 5MB return 413. (covered: `test/attendees.test.ts` — `rejects bad CSV and enforces upload byte and data-row limits`; `test/covers.test.ts` — `accepts exactly 5 MiB and rejects larger files with 413`)
-- [ ] SEC23 — malformed input returns 4xx, never 500. (covered: `test/security.test.ts` — `rejects malformed bodies on every write route and invalid inputs on routes without bodies`; `test/fuzz.test.ts`)
-- [x] SEC24 — Addendum B: promo redemptions and seat holds never exceed their limits under concurrency. (verified in `test/promo.test.ts` and `test/seats.test.ts`)
-- [x] SEC25 — Addendum B: a user never redeems a code twice, even when concurrent orders arrive. (verified in `test/promo.test.ts`)
-- [x] SEC26 — Addendum B: a seat is never held or sold twice. (verified in `test/seats.test.ts`)
-- [x] SEC27 — Addendum B: transfer races have exactly one winner; the loser fails as if the winner already happened. (verified in `test/transfers.test.ts`)
-- [x] SEC28 — Addendum B: after a transfer only the new holder and org owners/staff can see the new code. (verified in `test/transfers.test.ts`)
+- [x] SEC1 — cross-tenant access is always 404, never 403. Evidence: `test/orgs.test.ts` — `applies 401, 404, 403 and 400 in order without crossing org boundaries`; `test/security.test.ts`
+- [x] SEC2 — error precedence is 401 → 404 → 403 → 400 → 409. Evidence: `test/orgs.test.ts` — `applies 401, 404, 403 and 400 in order without crossing org boundaries`; `test/refunds.test.ts`, `test/cancel.test.ts`
+- [x] SEC3 — IDs are opaque/unguessable and ticket codes carry ≥128 bits of randomness. Evidence: `test/security.test.ts` — `issues distinct opaque IDs and ticket codes with at least 128 bits of random-byte capacity`
+- [x] SEC4 — passwords stored only with bcrypt/scrypt/argon2, never plaintext. Evidence: `test/security.test.ts` — `stores scrypt hashes, enforces password bounds, expires sessions and resets the login window`
+- [x] SEC5 — login failure message is identical whether the email exists or not. Evidence: `test/auth.test.ts` — `login failure message is identical for unknown and known emails`
+- [x] SEC6 — more than 10 failed logins for one email in 60s → 429 even with the right password. Evidence: `test/auth.test.ts` — `rate limits after 10 failures even with the right password`
+- [x] SEC7 — tokens expire after 24h. Evidence: `test/security.test.ts` — `stores scrypt hashes, enforces password bounds, expires sessions and resets the login window`
+- [x] SEC8 — logout revokes tokens. Evidence: `test/auth.test.ts` — `registers, reads /me, logs out`
+- [x] SEC9 — never store or log full card numbers; only `card_last4`. Evidence: `test/security.test.ts` — `keeps passwords, tokens, webhook secrets and full cards out of logs and stores only card_last4`
+- [x] SEC10 — never log passwords, tokens or webhook secrets. Evidence: `test/security.test.ts` — `keeps passwords, tokens, webhook secrets and full cards out of logs and stores only card_last4`
+- [x] SEC11 — webhooks block SSRF at registration and at delivery (DNS rebinding). Evidence: `test/webhooks.test.ts` — `rejects private IPs and hostnames without an exact allow-list match`, `rechecks target policy at delivery and records no response for a blocked target`; `test/unit/ssrf.test.ts`
+- [x] SEC12 — webhooks allow only exact case-insensitive `WEBHOOK_ALLOWED_HOSTS` hosts. Evidence: `test/webhooks.test.ts` — `matches exactly, ignoring case and IPv6 brackets`
+- [x] SEC13 — webhooks never follow redirects. Evidence: `test/webhooks.test.ts` — `records a redirect as failure and only retries the original URL`
+- [x] SEC14 — webhook delivery has a 5s timeout. Evidence: `test/webhooks.test.ts` — `dispatches asynchronously, aborts after five seconds and stops after five attempts for one event`
+- [x] SEC15 — webhooks retry up to 5 attempts with exponential backoff. Evidence: `test/webhooks.test.ts` — `dispatches asynchronously, aborts after five seconds and stops after five attempts for one event`, `signs exact UTF-8 bytes and records exponential retries in the paginated history`
+- [x] SEC16 — webhooks deliver exactly once (one logical delivery per subscribed webhook, across restart). Evidence: `test/webhooks.test.ts` — `recovers a persisted lease only after expiry and delivers once with two dispatchers`
+- [x] SEC17 — webhooks sign HMAC-SHA256 of timestamp + '.' + raw body. Evidence: `test/webhooks.test.ts` — `signs exact UTF-8 bytes and records exponential retries in the paginated history`
+- [x] SEC18 — webhooks never send ticket codes. Evidence: `test/webhooks.test.ts`, `test/transfers.test.ts`, and `test/checkin.test.ts`
+- [x] SEC19 — attendee search matches `%` and `_` literally via parameterised queries. Evidence: `test/attendees.test.ts` — `paginates literal case-insensitive name and email matches for staff`; `test/security.test.ts`
+- [x] SEC20 — CSV export is formula-injection safe. Evidence: `test/attendees.test.ts` — `exports 10,000 tickets in every status, escapes spreadsheet formulas and omits codes`; `test/regressions/b7-csv-formula.test.ts`; `test/unit/csv.test.ts`
+- [x] SEC21 — cover images validated by file contents, not filename. Evidence: `test/covers.test.ts` — `serves only published covers and allows staff to upload and replace byte-sniffed images`; `test/unit/image.test.ts`; `test/regressions/b8-image-structure.test.ts`
+- [x] SEC22 — CSV over 1MB or 1000 rows and covers over 5MB return 413. Evidence: `test/attendees.test.ts` — `rejects bad CSV and enforces upload byte and data-row limits`; `test/covers.test.ts` — `accepts exactly 5 MiB and rejects larger files with 413`
+- [x] SEC23 — malformed input returns 4xx, never 500. Evidence: `test/security.test.ts` — `rejects malformed bodies on every write route and invalid inputs on routes without bodies`; `test/fuzz.test.ts`
+- [x] SEC24 — Addendum B: promo redemptions and seat holds never exceed their limits under concurrency. Evidence: `test/promo.test.ts` and `test/seats.test.ts`
+- [x] SEC25 — Addendum B: a user never redeems a code twice, even when concurrent orders arrive. Evidence: `test/promo.test.ts`
+- [x] SEC26 — Addendum B: a seat is never held or sold twice. Evidence: `test/seats.test.ts`
+- [x] SEC27 — Addendum B: transfer races have exactly one winner; the loser fails as if the winner already happened. Evidence: `test/transfers.test.ts`
+- [x] SEC28 — Addendum B: after a transfer only the new holder and org owners/staff can see the new code. Evidence: `test/transfers.test.ts`

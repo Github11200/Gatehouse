@@ -19,7 +19,7 @@ Gatehouse is the backend of a simplified Luma-style event platform: orgs host ev
 - Error precedence 401 > 404 > 403 > 400 > 409: guards first, then `parse()` (malformed JSON is deferred to parse()).
 - Route modules + worker stubs are pre-registered in `src/routes/index.ts` / `src/workers/index.ts`; each worker owns its own files.
 
-## Subagents (herdr; `hc ls`, `hc read <name>`). Briefs in prompts/briefs/
+## Subagents (historical: the first build wave; all finished and removed). Briefs in prompts/briefs/
 | name | tool/model | owns | status |
 |---|---|---|---|
 | spec-guard | claude sonnet | ACCEPTANCE.md | done, killed |
@@ -80,3 +80,29 @@ Launch notes: copilot: `copilot --allow-all-tools -i "<brief>"`. pi needs `-ne` 
 - 12:06 live checks (copilot) vs docker stack: SecLists fuzz 3328/3328 no 5xx; ZAP baseline 0 high/0 medium (1 low per endpoint); live concurrency 15/15 (50 buyers/qty 10 no oversell, 20x pay -> 1 charge, 20x check-in -> 1, ledger balances). deps: 0 high/critical, gitleaks 0 secrets. No critical/high findings -> no fixes needed. Live tests skip when BASE_URL unreachable.
 - 12:08 leftover non-critical: fix-corp (ZAP CORP header), fix-cursorkey (cursor key persisted in DB so cursors survive restart). Declined: per-IP throttle, hot-path perf refactor (documented).
 - 12:11 leftover fixes merged: CORP header (same-origin; cover cross-origin), cursor key persisted in app_secrets so cursors survive restart (verified on compose: 200 after restart, health 15s). Suite 228/228 (+2 live skipped).
+
+## Final test — 2026-12-05
+
+State: ready to submit. Only the submission email is pending (ACCEPTANCE.md M3).
+
+| Check | Result |
+|---|---|
+| `npm run typecheck` | clean |
+| `npx vitest run` (non-live) | 48 files, 607 tests, all pass (was 40 files / 294) |
+| New edge suites | edge-auth 29, edge-precedence 32, edge-teams 39, edge-money 39, edge-promo 36, edge-seats 38, edge-transfers 27, edge-io 71 |
+| Live, clean `docker compose up` (`RUN_LIVE=1 BASE_URL=http://localhost:8080`) | test/e2e 43/43, test/live-concurrency 8/8, test/fuzz 1/1 |
+| Verify walkthrough (`.claude/skills/verify/walkthrough.sh main\|expiry\|webhook`) | 154/154, 11/11, 21/21 |
+| Startup, `down -v` to health 200 | 12.0 s; data survives `restart`, `down -v` empties it |
+| Load (test/perf/load.ts, 50 workers, 1,000 requests per route, 0 errors) | every p95 under 500 ms; worst 403.56 ms (order create, all on one ticket type) |
+
+Live races (test/live-concurrency): promo cap 5 with 30 buyers gives 5 wins; one user with 10 keys gives 1 redemption; one key sent 20 times gives 1 order; 20 overlapping seat orders sell each seat once; transfer vs check-in, transfer vs refund and two transfers each have exactly one winner.
+
+Fixed in this run (each with a regression test):
+1. CRITICAL: 50 concurrent registrations got 429. The scrypt queue allowed only 32 waiting; raised to 1024 (`src/config.ts`). Test: test/auth.test.ts "accepts 100 concurrent registrations without rate limiting them".
+2. HIGH: plain staff got 404 instead of 403 on webhook delete and deliveries (`src/routes/webhooks.ts`).
+3. HIGH: an owner refund of a price-0 ticket whose fee is kept skipped its ledger entry and webhook. Now only an event cancel of a free order skips them (`src/domain/refunds.ts`).
+4. LOW: CSV formula guard now covers Unicode whitespace (`src/domain/csv.ts`).
+5. LOW: `.env` added to `.gitignore` and `.dockerignore` (it was never tracked).
+6. Hardening: npm/npx removed from the runtime image (Trivy 24 CVEs to 0); explicit GCM auth tag length (`src/pagination.ts`).
+
+Open, below the fix bar: see SECURITY_FINDINGS.md (one medium on error precedence, two lows).

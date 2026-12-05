@@ -1,6 +1,6 @@
 # Gatehouse
 
-Gatehouse is the backend of a simplified Luma-style event platform: organizations create events, sell tickets, manage attendees and deliver webhooks. The API contract is in [SPEC.md](SPEC.md).
+Gatehouse is the backend of a simplified Luma-style event platform. Organizations create events, sell tickets, check attendees in, refund orders and receive webhooks. The API contract is [SPEC.md](SPEC.md) plus Addendum A (teams) and Addendum B (promo codes, transfers, seats and fees).
 
 ## Quick start
 
@@ -10,84 +10,203 @@ From the repository root, with Docker Compose installed:
 docker compose up
 ```
 
-Check readiness at <http://localhost:8080/api/health>. The app applies the schema on startup; PostgreSQL data persists in the `pgdata` volume. No setup is needed: `docker-compose.yml` supplies every default, including the database credentials, which are only reachable on the internal Compose network. Override any of them from the shell or a `.env` file. `PORT` is `8080`; app settings default to `ORDER_HOLD_SECONDS=600`, `WEBHOOK_RETRY_BASE_SECONDS=2`, `WEBHOOK_ALLOWED_HOSTS` empty and `CURSOR_SECRET` empty.
+The API listens on port 8080. Readiness: <http://localhost:8080/api/health> returns 200 `{"status":"ok"}`. From `docker compose down -v` to health 200 took 12.0 s. The app applies the schema on startup. Data lives in the `pgdata` volume: it survives `docker compose restart`, and `docker compose down -v` empties it.
+
+No setup is needed. `docker-compose.yml` supplies every default. You can override any value from the shell or a `.env` file.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `POSTGRES_USER` | `gatehouse` | Database user |
+| `POSTGRES_PASSWORD` | `gatehouse-local-only` | Database password. The database is reachable only on the internal Compose network. Set a unique value in production (see DECISIONS.md). |
+| `DATABASE_URL` | built from the two values above | Connection string for the app |
+| `PORT` | `8080` | HTTP port |
+| `ORDER_HOLD_SECONDS` | `600` | How long a pending order holds inventory |
+| `WEBHOOK_RETRY_BASE_SECONDS` | `2` | Base delay for webhook retry backoff |
+| `WEBHOOK_ALLOWED_HOSTS` | empty | Hosts exempt from the SSRF private-address block (for local receivers) |
+| `CURSOR_SECRET` | empty | Pagination cursor key. When empty, a key is generated and stored in the database (`app_secrets`), so cursors survive restarts. |
 
 ## Architecture
 
-```text
-HTTP -> routes -> domain logic -> PostgreSQL transactions
-                                  |             |
-                                  |             +-> transactional webhook outbox -> delivery worker -> receiver
-                                  +-> expiry worker -> expire holds / promote waitlist
-```
+Node.js 24 and TypeScript, Fastify 5, PostgreSQL 17 with raw SQL (`pg`), zod for validation and luxon for time zones.
 
-Node.js/TypeScript, Fastify and PostgreSQL with raw SQL. Startup applies the schema under an advisory lock. Business mutations and their webhook events are committed together.
+```text
+client
+  |  HTTP + bearer token
+  v
+Fastify app (src/app.ts)        strict JSON parsing, body limit, log redaction, error shape
+  |
+  v
+routes (src/routes/*.ts)        auth -> tenant/team guard -> parse -> call domain
+  |
+  v
+domain (src/domain/*.ts)        pricing, inventory, seats, promo, refunds, waitlist, teams
+  |
+  v
+PostgreSQL transaction          row locks; business rows and webhook outbox rows commit together
+  |                      \
+  |                       webhook_outbox table
+  |                          |
+  |                          v
+  |                   outbox worker (src/workers/outbox.ts)
+  |                     SKIP LOCKED claim -> SSRF check -> IP-pinned signed POST -> retries
+  |                          |
+  |                          v
+  |                   webhook receivers
+  |
+expiry worker (src/workers/expiry.ts)
+  expires pending holds -> releases seats and promo redemptions -> promotes the waitlist
+```
 
 ### Module map (`src/`)
 
-- `app.ts` — Fastify setup, request parsing, logging and error handling.
-- `auth.ts` — scrypt passwords, bearer-token lookup and tenant/role guards.
-- `config.ts` — environment configuration, domain limits and mock card numbers.
-- `context.ts` — shared database/config context passed to routes and workers.
-- `db/pool.ts` — PostgreSQL pool, transaction retries and schema startup.
-- `db/schema.sql` — tables, constraints and indexes.
-- `domain/csv.ts` — CSV parser and formula-safe serializer.
-- `domain/image.ts` — PNG/JPEG magic-byte detection.
-- `domain/inventory.ts` — remaining-ticket calculation and ordered ticket-type locks.
-- `domain/orders.ts` — order state transitions, locks and ticket issuance.
-- `domain/refunds.ts` — ticket refunds, ledger entries and refund webhook.
-- `domain/ssrf.ts` — webhook URL validation and destination address checks.
-- `domain/tz.ts` — IANA-zone validation and local-time conversion.
-- `domain/waitlist.ts` — released-inventory promotion and waitlist counts.
-- `errors.ts` — API error codes, statuses and response shape.
-- `ids.ts` — random IDs, ticket codes, tokens, secrets and SHA-256 hashes.
-- `main.ts` — configuration, database startup, server and graceful shutdown.
-- `pagination.ts` — HMAC-signed sequence cursors.
-- `present.ts` — API response serializers.
-- `routes/attendees.ts` — attendee search and CSV import/export.
-- `routes/auth.ts` — registration, login, logout and current-user routes.
-- `routes/cancel.ts` — event cancellation and refund cascade.
-- `routes/checkin.ts` — atomic ticket check-in.
-- `routes/covers.ts` — cover image upload and retrieval.
-- `routes/events.ts` — event and ticket-type endpoints.
-- `routes/index.ts` — route registration.
-- `routes/orders.ts` — order creation, payment, cancellation and buyer views.
-- `routes/orgs.ts` — organizations and membership management.
-- `routes/refunds.ts` — refunds and organization ledger.
-- `routes/waitlist.ts` — join, leave and position endpoints.
-- `routes/webhooks.ts` — webhook configuration and delivery history.
-- `time.ts` — UTC timestamp formatting.
-- `validate.ts` — request/query parsing and validation helpers.
-- `webhooks/emit.ts` — transactional webhook event/outbox enqueueing.
-- `workers/expiry.ts` — expired-order sweep and waitlist handoff.
-- `workers/index.ts` — worker startup and shutdown.
-- `workers/outbox.ts` — leased outbox claims, IP-pinned delivery and retries.
+| File | Responsibility |
+|---|---|
+| `main.ts` | Load config, start the database, server and workers; graceful shutdown |
+| `app.ts` | Fastify setup, JSON parsing, log redaction, error handling |
+| `config.ts` | Every spec value and limit in one place (hold time, rate limits, card numbers, scrypt queue) |
+| `context.ts` | Shared database and config handle passed to routes and workers |
+| `errors.ts` | API error codes, statuses and response shape |
+| `auth.ts` | scrypt hashing queue, bearer-token lookup, org role guards |
+| `ids.ts` | Random ids, ticket codes, tokens, webhook secrets, SHA-256 |
+| `pagination.ts` | Encrypted, list-bound sequence cursors (AES-256-GCM) |
+| `present.ts` | API response serializers |
+| `time.ts` | UTC timestamp formatting |
+| `validate.ts` | Strict body and query parsing helpers |
+| `db/pool.ts` | Connection pool, transactions with retry, schema startup under an advisory lock |
+| `db/schema.sql` | Tables, constraints and indexes |
+| `domain/inventory.ts` | Remaining-ticket query and sorted ticket-type locks |
+| `domain/orders.ts` | Order state machine, order locks, ticket issuance |
+| `domain/pricing.ts` | Integer-cent pricing: discount, fee, tax (round half up), order totals |
+| `domain/promo.ts` | Promo code lock and checks, redemption insert and release |
+| `domain/seats.ts` | Seat availability check under row lock, hold and release |
+| `domain/refunds.ts` | Ticket refunds, ledger entries, `order.refunded` webhook |
+| `domain/waitlist.ts` | Promote waitlist entries into released inventory |
+| `domain/teams.ts` | Team access (covered subtree, lead teams), team locks |
+| `domain/ssrf.ts` | Webhook URL validation, blocked address ranges, safe DNS resolution |
+| `domain/csv.ts` | CSV parser and formula-safe serializer |
+| `domain/image.ts` | PNG/JPEG magic-byte detection and dimensions |
+| `domain/tz.ts` | IANA zone validation, local time to UTC |
+| `routes/index.ts` | Route registration |
+| `routes/auth.ts` | Register, login (per-email failure limit), logout, me |
+| `routes/orgs.ts` | Organizations and members |
+| `routes/teams.ts` | Nested teams and team members (Addendum A) |
+| `routes/events.ts` | Events, ticket types, public seat map |
+| `routes/promo.ts` | Promo codes (Addendum B) |
+| `routes/orders.ts` | Create, pay, cancel, buyer views |
+| `routes/tickets.ts` | Ticket view and transfer (Addendum B) |
+| `routes/refunds.ts` | Refunds and org ledger |
+| `routes/cancel.ts` | Event cancellation and refund cascade |
+| `routes/checkin.ts` | Atomic check-in |
+| `routes/attendees.ts` | Attendee search, CSV import and export |
+| `routes/covers.ts` | Cover image upload and retrieval |
+| `routes/waitlist.ts` | Join, leave, position |
+| `routes/webhooks.ts` | Webhook config and delivery history |
+| `webhooks/emit.ts` | Write webhook events to the outbox inside the caller's transaction |
+| `workers/index.ts` | Worker start and stop |
+| `workers/outbox.ts` | Leased outbox claims, IP-pinned delivery, retries |
+| `workers/expiry.ts` | Expired-order sweep and waitlist handoff |
 
-### Concurrency and security
+## Concurrency
 
-Inventory mutations lock ticket-type rows in sorted ID order; when an event lock is needed, the order is event -> ticket types -> orders. Idempotency-key rows serialize duplicate order/refund requests, and conditional updates guard state transitions. Outbox claims use `FOR UPDATE SKIP LOCKED`.
+Each race is decided inside one PostgreSQL transaction by a row lock or a unique index, not by application memory.
 
-Passwords use scrypt; bearer tokens are stored as SHA-256 hashes. Webhook destinations are checked against blocked IP ranges and delivery pins the resolved IP. CSV export escapes formula-leading cells; image uploads are identified from magic bytes; logs redact sensitive fields. Tenant guards return 404 for inaccessible organizations instead of revealing them with 403.
+| Race | Measure | Where |
+|---|---|---|
+| Oversell | Lock ticket-type rows in sorted id order, then recount remaining | `src/domain/inventory.ts:27`, `src/routes/orders.ts:84` |
+| Lock order | event row (`FOR NO KEY UPDATE`) -> ticket types (sorted) -> orders and tickets (by id) | `src/routes/cancel.ts:28-45`, `src/routes/refunds.ts:58-64` |
+| Seat sold twice | Each seat is a row and the lock point (`FOR UPDATE OF s`); unique `(ticket_type_id, label_lower)` | `src/domain/seats.ts:14`, `src/db/schema.sql:230` |
+| Promo over-redeemed | Promo row `FOR UPDATE`; partial unique index `(promo_code_id, user_id) WHERE NOT released` | `src/domain/promo.ts:61`, `src/db/schema.sql:274` |
+| Duplicate order or refund | `idempotency_keys` row per user, scope and key; a replay returns the stored response, a different body is 409 `idempotency_conflict` | `src/routes/orders.ts:43`, `src/routes/refunds.ts:48-55` |
+| Double pay or cancel | Order row `FOR UPDATE` plus a checked state transition | `src/domain/orders.ts:11-61` |
+| Transfer vs check-in, refund or a second transfer | Ticket row `FOR UPDATE`; transfer issues a new code | `src/routes/tickets.ts:48-64` |
+| Team access change mid-request | Org row `FOR SHARE` / `FOR NO KEY UPDATE`, then access is rechecked | `src/domain/teams.ts:13-20` |
+| Two workers delivering one webhook | Outbox claim `FOR UPDATE OF o SKIP LOCKED` with a lease | `src/workers/outbox.ts:34` |
+| Two instances applying the schema | `pg_advisory_lock` | `src/db/pool.ts:27` |
+
+## Security
+
+| Measure | Where |
+|---|---|
+| Passwords hashed with scrypt and a random 16-byte salt, constant-time compare, dummy hash for unknown emails | `src/auth.ts:57-76` |
+| scrypt calls queued (16 active, up to 1024 waiting) so a flood cannot exhaust memory | `src/auth.ts:55`, `src/config.ts:8-11` |
+| Login limited to 10 failures per email per 60 s | `src/config.ts:6-7` |
+| Bearer tokens are 256-bit random values stored only as SHA-256 hashes | `src/ids.ts:9-11` |
+| Opaque ids: 128-bit random, prefixed | `src/ids.ts:4` |
+| Ticket codes: 160-bit random, shown only to the holder | `src/ids.ts:7` |
+| Other tenants' resources return 404, not 403 | `src/auth.ts`, `src/domain/teams.ts` |
+| SSRF guard: http(s) only; private, loopback, link-local and special ranges blocked for IPv4, IPv6 and IPv4-embedded IPv6; every DNS answer checked | `src/domain/ssrf.ts:20-92` |
+| DNS pinning: delivery connects to the checked address | `src/workers/outbox.ts:62-70` |
+| Webhook bodies signed with HMAC-SHA256 over timestamp and body | `src/workers/outbox.ts:61` |
+| Strict body parsing: unknown fields rejected, malformed JSON is 400, body size limit | `src/app.ts:12,54-64`, `src/validate.ts:11` |
+| CSV export escapes formula-leading cells, including Unicode whitespace and full-width signs | `src/domain/csv.ts:104-107` |
+| Cover uploads identified by magic bytes and structure, not the client's content type | `src/domain/image.ts:3-30` |
+| No secrets in logs: request URL and headers are not logged; password, token, secret and card fields redacted | `src/app.ts:38-46` |
+| Pagination cursors encrypted and bound to the list that issued them | `src/pagination.ts:6-18` |
+
+Scanner results for this build (Semgrep, CodeQL, OSV-Scanner, npm audit, gitleaks, TruffleHog, Trivy, AgentShield) are in [SECURITY_FINDINGS.md](SECURITY_FINDINGS.md).
 
 ## Tests
 
-From the repository root, install dependencies and start the test database:
+Run all commands from the repository root on the Docker host.
+
+Unit and integration suite: 48 files, 607 tests, all pass. Each test file gets its own database on the `testdb` service.
 
 ```sh
 npm ci
-docker compose --profile test up -d testdb
-npx vitest run --exclude 'test/e2e/**'
+docker compose --profile test up -d testdb    # Postgres on 127.0.0.1:55432
+npm run typecheck
+npx vitest run
 ```
 
-For black-box tests, run the app and then the e2e suite:
+Live suites run over HTTP against the real stack:
 
 ```sh
-docker compose up -d --build
-RUN_LIVE=1 BASE_URL=http://localhost:8080 npx vitest run test/e2e
+docker compose up -d --build --wait
+RUN_LIVE=1 BASE_URL=http://localhost:8080 npx vitest run test/e2e                      # black-box contract, 43/43
+RUN_LIVE=1 BASE_URL=http://localhost:8080 npx vitest run test/live-concurrency.test.ts  # races, 8/8
+RUN_LIVE=1 BASE_URL=http://localhost:8080 npx vitest run test/fuzz.test.ts             # SecLists payloads, 1/1
 ```
+
+The live races cover: 30 buyers on a promo capped at 5 (exactly 5 win); one user, 10 keys, one promo (1 wins); one key sent 20 times (1 order); 20 overlapping seat requests (each seat held once); transfer vs check-in; transfer vs refund; two transfers of one ticket (exactly one wins).
+
+API walkthrough with curl and jq. It prints one line per assertion and exits 1 on any failure. `.claude/skills/verify/SKILL.md` describes the setup the `expiry` and `webhook` sections need.
+
+```sh
+.claude/skills/verify/walkthrough.sh main      # 154/154
+.claude/skills/verify/walkthrough.sh expiry    # 11/11, app started with ORDER_HOLD_SECONDS=2
+.claude/skills/verify/walkthrough.sh webhook   # 21/21, needs a reachable receiver
+```
+
+Load test, on an empty Compose database (details in `test/perf/README.md`):
+
+```sh
+docker compose down -v && docker compose up -d --build --wait
+npx --no-install tsx test/perf/load.ts
+```
+
+## Performance
+
+`test/perf/load.ts` seeds 100 events, 10,000 tickets and 5,000 ledger entries, then runs 50 workers for 1,000 measured requests per route. There were 0 errors.
+
+| Route | p95 (ms) |
+|---|---|
+| Public events list | 37.11 |
+| Event detail | 13.67 |
+| Order detail | 23.14 |
+| Org orders list | 48.65 |
+| Attendees list | 35.14 |
+| Ledger | 52.74 |
+| Create order, spread across ticket types | 51.33 |
+| Create order, one hot ticket type | 403.56 |
+
+Every route is under the 500 ms target. The hot-type case queues on one ticket-type row lock, so its margin is thin.
 
 ## Known limitations
 
-- Webhook delivery is at-least-once across a crash; receivers should deduplicate by event ID. Retries stop after five attempts.
-- Cursors use `CURSOR_SECRET`, or a random per-process key if unset; without a configured stable secret, cursors fail across restarts and instances.
-- Payments are mocked; only the documented test card numbers are supported.
+- Order creation runs its 409 checks (`sales_closed`, `seat_unavailable`, `sold_out`) before some 400 checks (`invalid_promo_code`, an unknown seat label on a later line). This matters only when one request has both kinds of problem. `src/routes/orders.ts:96-108`, `src/domain/seats.ts:6-21`.
+- A path id longer than 100 characters returns 400 before the 401 or 404 checks.
+- PATCH with `Content-Type: application/json` and an empty body is treated as an empty patch (200).
+- Webhook delivery is at least once across a crash. Receivers should deduplicate by event id. Delivery stops after 5 attempts.
+- Concurrent orders on one ticket type queue on its row lock (p95 403.56 ms at 50 workers).
+- Payments are mocked. Only the documented test card numbers work.
+- The Compose file ships a default database password for local use. Set `POSTGRES_PASSWORD` in production.

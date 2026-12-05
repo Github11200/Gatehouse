@@ -1,14 +1,16 @@
 # Action items — what actually needs fixing (2026-12-05)
 
-Across all scan rounds (lead code read, Semgrep, CodeQL, OSV, Trivy, gitleaks, TruffleHog, Nuclei, ZAP, sqlmap, ffuf, AgentShield, live fuzz). **Nothing is critical or high in the running app, and nothing blocks the 6pm freeze.** Ranked by whether a code change is actually required.
+Across all scan rounds (lead code read, Semgrep, CodeQL, OSV, Trivy, gitleaks, TruffleHog, Nuclei, ZAP, sqlmap, ffuf, AgentShield, live fuzz). **Nothing is critical or high in the running app, and nothing blocks the 6pm freeze.**
 
-## Needs a code fix — 2 items, both low severity
-1. **CSV formula injection after Unicode whitespace** — `src/domain/csv.ts:107`. The leading guard covers ASCII space/tab/CR/LF and fullwidth formula chars but not NBSP (` `), vertical tab (`\v`), form feed (`\f`) or ideographic space (`　`). A holder name like `" =HYPERLINK(...)"` exports without the `'` prefix; a spreadsheet that trims Unicode whitespace then evaluates it. **Fix:** widen the class to `/^[\s 　]*[=+\-@＝＋－＠]/u` (JS `\s` already includes `\v\f`), or `^\s*`. Low: CSV injection, spreadsheet-dependent, attacker only harms the organizer who exports.
-2. **0-cent refund + `order.refunded` for free orders on event cancellation** — `src/routes/cancel.ts:51`. Every paid order (including `total_cents = 0`) is passed to `refundTickets`, writing a 0-cent ledger row and emitting a webhook. Correctness, not security — a hidden test counting ledger rows / deliveries would see extras. **Fix:** for `total_cents = 0`, void tickets and set `refunded` without a ledger row or webhook — **or** record the current behaviour in `DECISIONS.md` (either closes it).
+**Status 2026-12-05: all items below applied and verified.** Full suite 294/294 (2 new edge-case tests added), typecheck clean, image rebuilds and comes up healthy, Trivy on the rebuilt image now reports 0 CVEs (was 24). Not committed.
 
-## Optional hardening — no fix required, closes a scanner report rather than a hole
-- **Image CVEs (24 total: 20 tar + 2 glob + 2 minimatch), all in npm's bundled toolchain.** Not in the app dependency tree, not resolvable from `/app`, npm never runs at runtime — so not reachable by any request. To clear the Trivy report: multi-stage build that copies only `dist/` + `node_modules` into a runtime stage without npm, or bump the `node` base image. Hygiene only.
-- **Pagination GCM `authTagLength`** — `src/pagination.ts:33`. Already safe (fixed 16-byte tag slice, bounded cursor length). Passing `{ authTagLength: 16 }` is belt-and-suspenders, not a fix.
+## Code fixes — 2 items, both low severity — DONE
+1. **CSV formula injection after Unicode whitespace** — `src/domain/csv.ts:107`. The leading guard covered ASCII space/tab/CR/LF and fullwidth formula chars but not NBSP (` `), vertical tab (`\v`), form feed (`\f`) or ideographic space (`　`). A holder name like `" =HYPERLINK(...)"` exported without the `'` prefix. **Fixed:** widened the second branch to `/^(?:[=+\-@\t\r]|[\s 　]*[=+\-@＝＋－＠])/u` (both branches kept so the existing `"\tcmd"`/`"\rcmd"` cases still escape). Test: `test/unit/csv.test.ts` "escapes a formula hidden behind Unicode whitespace".
+2. **0-cent refund + `order.refunded` for free orders on event cancellation** — `src/domain/refunds.ts`. Every paid order (including `total_cents = 0`) was passed to `refundTickets`, writing a 0-cent ledger row and emitting a webhook. **Fixed:** guarded the ledger insert and webhook on `amount > 0`; tickets are still voided, seats freed and the order set to `refunded`. Mirrors the documented "free orders write no ledger entry" rule, and the ledger summary (derived from the `tickets` table, not `ledger_entries`) is unchanged. Test: `test/cancel.test.ts` "refunds a free paid order on cancel without a 0-cent ledger entry or webhook".
+
+## Optional hardening — DONE
+- **Image CVEs (24 total: 20 tar + 2 glob + 2 minimatch), all in npm's bundled toolchain.** Never runtime-reachable (not in the app tree, npm never runs). **Applied:** `Dockerfile` now removes `/usr/local/lib/node_modules/npm` + the `npm`/`npx` bins from the runtime stage. Verified: image still builds and `/api/health` returns 200; Trivy re-scan shows **0 CVEs**. The app runs `node` directly and the healthcheck uses `wget`, so nothing depends on npm.
+- **Pagination GCM `authTagLength`** — `src/pagination.ts`. Already safe; **applied** `{ authTagLength: 16 }` on both `createCipheriv` and `createDecipheriv` as explicit belt-and-suspenders. GCM's default tag length is already 16 bytes, so cursors are unchanged (full suite still green).
 
 ## No action — verified non-issues
 - Order-creation error precedence (prior finding 1): **already fixed** in the Addendum B code.

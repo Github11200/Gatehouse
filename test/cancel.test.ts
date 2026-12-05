@@ -48,6 +48,19 @@ it("cancels the entire event without double-refunding or promoting its waitlist"
     .toEqual([["payment", 7500], ["refund", 2500], ["refund", 5000]]);
 });
 
+it("refunds a free paid order on cancel without a 0-cent ledger entry or webhook", async () => {
+  const { owner, orgId, eventId, ticketTypes: [free] } = await setupEvent(t, [{ quantity: 5, price_cents: 0 }]);
+  const buyer = await register(t);
+  const { order: freeOrder } = await buyTickets(t, buyer.token, eventId, free.id, 2);
+  const base = eventPath(orgId, eventId);
+  expect((await t.api("POST", `${base}/cancel`, { token: owner.token })).status).toBe(200);
+  const view = await t.api("GET", `/api/orders/${freeOrder.id}`, { token: buyer.token });
+  expect(view.body.order.status).toBe("refunded");
+  const ledger = await t.api("GET", `/api/orgs/${orgId}/ledger`, { token: owner.token });
+  expect(ledger.body.items).toEqual([]);
+  expect(ledger.body.summary).toEqual({ gross_cents: 0, refunded_cents: 0, net_cents: 0, fees_cents: 0, tax_cents: 0 });
+});
+
 it("cancels draft and started events with tenant and owner precedence", async () => {
   const { owner, orgId, eventId, ticketTypes: [tt] } = await setupEvent(t);
   const staff = await addMember(t, owner.token, orgId, "staff");

@@ -34,8 +34,9 @@ async function requireWebhookOwner(c: Client, { orgId, webhookId }: WebhookParam
   if (!hook.rowCount) throw notFound("Webhook");
   const access = await loadTeamAccess(c, orgId, userId);
   if (access.role === "owner") return;
-  if (hook.rows[0]!.lead_user_id !== userId) throw notFound("Webhook");
+  // Plain staff can see the org but may not manage webhooks: 403. A lead only sees their own.
   if (access.leadTeamIds.length === 0) throw forbidden();
+  if (hook.rows[0]!.lead_user_id !== userId) throw notFound("Webhook");
 }
 
 export function webhooksRoutes(app: FastifyInstance, ctx: Ctx): void {

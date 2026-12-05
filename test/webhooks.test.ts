@@ -258,8 +258,8 @@ it("hides other tenants and nested resources before checking roles or request in
   expect((await t.api("POST", hooks, { token: outside.token, body: null })).status).toBe(404);
   expect((await t.api("POST", hooks, { token: staff.token, body: null })).status).toBe(403);
   expect((await t.api("GET", `${hooks}?limit=bad`, { token: staff.token })).status).toBe(403);
-  expect((await t.api("DELETE", hook.path, { token: staff.token })).status).toBe(404);
-  expect((await t.api("GET", `${hook.path}/deliveries`, { token: staff.token })).status).toBe(404);
+  expect((await t.api("DELETE", hook.path, { token: staff.token })).status).toBe(403);
+  expect((await t.api("GET", `${hook.path}/deliveries`, { token: staff.token })).status).toBe(403);
   expect((await t.api("GET", `${hooks}/missing/deliveries`, { token: staff.token })).status).toBe(404);
   const otherPath = hook.path.replace(orgId, otherOrg.body.org.id);
   expect((await t.api("GET", `${otherPath}/deliveries?limit=bad`, { token: outside.token })).status).toBe(404);

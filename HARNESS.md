@@ -1,25 +1,89 @@
 # Harness
 
-Project instructions in `CLAUDE.md` and `AGENTS.md` designate Claude Code (Opus), with the pstack and ECC plugins, as the lead setup. The build handoff in `PROGRESS.md` records pi as the main implementation builder; Claude handled spec-guard and the orders/concurrency worker. This distinguishes the prescribed lead setup from the recorded implementation work.
+This file covers the agent setup used to build and test Gatehouse, and where each harness file lives. The app is described in [README.md](README.md).
 
-Subagents ran through the herdr app with `hc run`: pi used gpt-6.2-sol for complex work and gpt-6.1-terra for simpler work; opencode used gpt-6.2-sol for black-box QA; GitHub Copilot produced the independent security review in `SECURITY-REVIEW.md`; Claude produced the spec checklist in `ACCEPTANCE.md` and worked on orders/concurrency.
+## Agent setup
+
+| Part | What it did |
+|---|---|
+| Claude Code (lead) | Main session. Read the spec, set the architecture, wrote shared helpers, reviewed every worker diff, merged fixes, ran the final gates. |
+| pstack `poteto-mode` | Task router. Restates the goal, picks a playbook, and routes steps to specialist skills (`interrogate`, `thermo-nuclear-review`, `verify`, `tdd`, `spec-guard`). Started first, as `CLAUDE.md` requires. |
+| ECC plugin | Planning (`/ecc:plan`), `/security-scan` and AgentShield (`npx ecc-agentshield scan`). |
+| herdr-app and `hc` | Ran every subagent in its own terminal: `hc run` to start one, `hc send` / `hc wait` / `hc read` to steer and collect it, `hc kill` / `hc rm` to remove it when done. |
+| Subagents | Claude Sonnet and Opus (spec-guard, orders and concurrency, reviews), pi (main implementation builder), opencode (black-box QA), GitHub Copilot (independent security review, fix waves, live checks). `PROGRESS.md` records which tool and model owned each task. |
+
+Three roles, from `CLAUDE.md`:
+
+| Role | Owns | Definition |
+|---|---|---|
+| Builder | Implementation, slice by slice, test first, spec values in `src/config.ts` | `.claude/agents/builder.md` |
+| Spec-guard | `ACCEPTANCE.md` and the final "does it do what the spec says" gate | `.claude/agents/spec-guard.md`, skill `spec-guard` |
+| Break-it | Adversarial QA and security pass. Always a fresh agent, never the one that wrote the code. | `.claude/agents/break-it-tester.md`, `prompts/break-it.md` |
+
+Each worker got a brief with a small, exact scope: a disjoint set of files to build, or one test or scanner to run. The lead merged nothing it had not reviewed.
 
 ```text
-SPEC.md -> ACCEPTANCE.md -> lead scaffold, schema and shared helpers
-        -> one worker per disjoint file set -> lead reviews diffs
-        -> QA verification + independent security review at milestones
+SPEC.md + Addendum A + Addendum B
+  -> spec-guard: ACCEPTANCE.md (testable checklist)
+  -> lead: scaffold, schema, shared helpers, config
+  -> builders in parallel, one per disjoint file set (briefs in prompts/briefs/)
+  -> lead reviews diffs, runs the suite
+  -> break-it, security review, scanners
+  -> one fix agent per finding, then the full suite again
 ```
 
-`PROGRESS.md` is the handoff log for worker ownership, reviews and verification.
+## Final test pipeline (2026-12-05)
 
-## Harness files
+The last run before submission added no features. Each phase ran as `hc` subagents with written briefs. Each agent wrote a report, and the lead fixed only critical and high findings, each with a regression test.
 
-- `CLAUDE.md`, `AGENTS.md` — project instructions.
-- `.claude/` — Claude Code agents, commands and skills.
-- `.opencode/`, `opencode.json` — opencode agents, commands, skills and configuration.
-- `prompts/` — kickoff, break-it and midway-change prompts; `prompts/briefs/` holds the worker briefs.
-- `harness-tests/smoke-checklist.md` — harness smoke checklist.
-- `PROGRESS.md` — handoff log.
-- `ACCEPTANCE.md` — testable spec checklist.
-- `SECURITY-REVIEW.md` — independent security review.
-- `DECISIONS.md` — choices where the spec is silent.
+```text
+phase 0  clean clone + working-tree diff -> docker compose up (12.0 s to health)
+         -> verify skill + walkthrough.sh (main 154/154, expiry 11/11, webhook 21/21)
+         -> restart keeps data, down -v empties it
+   |
+phase 1  npm run typecheck (clean) + npx vitest run (48 files, 607 tests)
+         + live suites: e2e 43/43, live-concurrency 8/8, fuzz 1/1
+   |
+phase 2  8 edge-case agents in parallel, one test file each:
+         auth, precedence, teams, money, promo, seats, transfers, io
+   |
+phase 3  scanners, one agent each, read-only: Semgrep, CodeQL, OSV-Scanner,
+         gitleaks + TruffleHog, Trivy, live (ZAP, Nuclei, SecLists)
+   |
+phase 4  live Addendum B races over HTTP (promo cap, same-user promo, same key,
+         overlapping seats, transfer vs check-in / refund / transfer)
+   |
+phase 5  review: interrogate adversaries (money + seats, access + transfers)
+         and thermo-nuclear reviews (security, code quality); lead fixes
+         critical/high with regression tests
+   |
+phase 6  cleanup and docs: README.md, HARNESS.md, DECISIONS.md,
+         ACCEPTANCE.md, PROGRESS.md, SECURITY_FINDINGS.md
+```
+
+Results and fixes are in `SECURITY_FINDINGS.md` and the final section of `PROGRESS.md`.
+
+## Where the harness files live
+
+| Path | What it is |
+|---|---|
+| `CLAUDE.md` | Project instructions for Claude Code: start order, build loop, roles, security, definition of done |
+| `AGENTS.md` | Identical copy of `CLAUDE.md` for agents that read `AGENTS.md` (pi, opencode, Copilot) |
+| `.claude/agents/` | Claude Code subagent definitions: `builder`, `spec-guard`, `break-it-tester` |
+| `.claude/commands/` | Slash commands: `kickoff`, `midway-change`, `break-it` |
+| `.claude/skills/` | Project skills: pstack skills, `spec-guard`, `break-it`, `build-secure-app`, and `verify` |
+| `.claude/skills/verify/` | Project verification skill: `SKILL.md` (launch, drive, evidence, cleanup), `walkthrough.sh` (curl + jq walkthrough of the live API), `features/` (per-feature notes) |
+| `.agents/skills/` | The same pstack skills for agents that read `.agents/` (pi, opencode) |
+| `skills-lock.json` | Pinned source commit and hash of each installed pstack skill |
+| `.opencode/` | opencode agents, commands and skills (mirrors `.claude/`) |
+| `opencode.json` | opencode config: model and `AGENTS.md` as instructions |
+| `prompts/kickoff.md` | Kickoff prompt: `poteto-mode`, then `/ecc:plan`, then `ACCEPTANCE.md` |
+| `prompts/midway-change.md` | Procedure for the midway spec change |
+| `prompts/break-it.md` | Break-it checklist for the 6 pm freeze |
+| `prompts/briefs/` | Worker briefs from the build; `prompts/briefs/fixes/` holds one brief per fix agent |
+| `harness-tests/smoke-checklist.md` | The 45-minute smoke checklist |
+| `test/perf/` | Load test: `load.ts`, `seed.sql`, `README.md` with method and results |
+| `PROGRESS.md` | Handoff log: subagent ownership, timeline, verification |
+| `ACCEPTANCE.md` | Spec checklist with evidence per item |
+| `DECISIONS.md` | Calls made where the spec is silent |
+| `SECURITY_FINDINGS.md` | Scanner and review results, fixed and open items |

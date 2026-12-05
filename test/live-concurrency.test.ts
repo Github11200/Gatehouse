@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { order, pay, setupEvent } from "./fixtures.js";
+import { buyTickets, order, pay, setupEvent } from "./fixtures.js";
 import { register, type TestApp } from "./helpers.js";
 
 const configuredBase = process.env["BASE_URL"];
@@ -168,4 +168,156 @@ describe.skipIf(!reachable)("live concurrency checks", () => {
     console.log(`CONCURRENCY_RESULTS ${JSON.stringify({ passed: checks - findings.length, total: checks, failures: findings.length })}`);
     expect(findings, JSON.stringify(findings, null, 2)).toEqual([]);
   });
+});
+
+describe.skipIf(!reachable)("live Addendum B races", () => {
+  let t: TestApp;
+  let fixture: Awaited<ReturnType<typeof setupEvent>>;
+  let buyers: Awaited<ReturnType<typeof register>>[];
+  type Request = { method: string; path: string; opts?: Parameters<TestApp["api"]>[2] };
+  type Response = Awaited<ReturnType<TestApp["api"]>>;
+
+  beforeAll(async () => {
+    t = makeLiveApp();
+    fixture = await setupEvent(t, [{ quantity: 200, max_per_order: 2 }]);
+    buyers = await Promise.all(Array.from({ length: 30 }, () => register(t, "Addendum Race Buyer")));
+  });
+
+  async function race(name: string, requests: Request[]) {
+    const responses = await Promise.all(requests.map(async ({ method, path, opts }) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          t.api(method, path, opts),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error(`HTTP timeout: ${method} ${path}`)), 15_000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }));
+    const evidence = JSON.stringify(requests.map((request, i) => ({
+      method: request.method, path: request.path, body: request.opts?.body,
+      idempotency_key: request.opts?.headers?.["idempotency-key"],
+      response: { status: responses[i]!.status, body: responses[i]!.body },
+    })), null, 2);
+    console.log(`ADDENDUM_RACE ${JSON.stringify({ name, statuses: statuses(responses), errors: responses.map((r) => r.body?.error?.code ?? null) })}`);
+    expect(responses.every((r) => r.status >= 200 && r.status < 500), evidence).toBe(true);
+    return { responses, evidence };
+  }
+
+  const checkLosers = (responses: Response[], code: string, evidence: string) => {
+    expect(responses.filter((r) => r.status !== 201).every((r) =>
+      r.status === 409 && r.body?.error?.code === code), evidence).toBe(true);
+  };
+  const promoPath = () => `/api/orgs/${fixture.orgId}/events/${fixture.eventId}/promo-codes`;
+  async function promo(code: string, max_redemptions = 100) {
+    expect(await t.api("POST", promoPath(), { token: fixture.owner.token,
+      body: { code, discount_type: "amount", discount_value: 100, max_redemptions },
+    })).toMatchObject({ status: 201 });
+  }
+  function promoRequest(buyer: Awaited<ReturnType<typeof register>>, code: string, key: string): Request {
+    return { method: "POST", path: `/api/events/${fixture.eventId}/orders`, opts: {
+      token: buyer.token, headers: { "idempotency-key": key },
+      body: { promo_code: code, items: [{ ticket_type_id: fixture.ticketTypes[0].id, quantity: 1 }] },
+    } };
+  }
+  async function redemptions(code: string) {
+    const result = await t.api("GET", promoPath(), { token: fixture.owner.token });
+    expect(result.status).toBe(200);
+    return result.body.items.find((p: { code: string }) => p.code === code)?.redemptions;
+  }
+
+  it("caps 30 simultaneous distinct-buyer promo orders at five redemptions", async () => {
+    await promo("RACE-CAP", 5);
+    const { responses, evidence } = await race("promo-cap", buyers.map((buyer, i) => promoRequest(buyer, "RACE-CAP", `cap-${i}`)));
+    expect(responses.filter((r) => r.status === 201), evidence).toHaveLength(5);
+    checkLosers(responses, "promo_code_exhausted", evidence);
+    expect(await redemptions("RACE-CAP")).toBe(5);
+  });
+
+  it("allows one redemption per user across ten different idempotency keys", async () => {
+    await promo("RACE-USER");
+    const { responses, evidence } = await race("promo-user", Array.from({ length: 10 }, (_, i) => promoRequest(buyers[0]!, "RACE-USER", `user-${i}`)));
+    expect(responses.filter((r) => r.status === 201), evidence).toHaveLength(1);
+    checkLosers(responses, "promo_code_already_used", evidence);
+    expect(await redemptions("RACE-USER")).toBe(1);
+  });
+
+  it("replays twenty identical concurrent promo orders as one order and redemption", async () => {
+    await promo("RACE-REPLAY");
+    const { responses, evidence } = await race("promo-replay", Array.from({ length: 20 }, () => promoRequest(buyers[0]!, "RACE-REPLAY", "replay-same-key")));
+    expect(responses.every((r) => r.status >= 200 && r.status < 300), evidence).toBe(true);
+    const ids = responses.map((r) => r.body?.order?.id);
+    expect(ids.every((id) => typeof id === "string"), evidence).toBe(true);
+    expect(new Set(ids).size, evidence).toBe(1);
+    expect(await redemptions("RACE-REPLAY")).toBe(1);
+  });
+
+  it("never double-holds overlapping pairs of seats across twenty buyers", async () => {
+    const created = await t.api("POST", `/api/orgs/${fixture.orgId}/events/${fixture.eventId}/ticket-types`, {
+      token: fixture.owner.token, body: { name: "Race Seats", price_cents: 1000, max_per_order: 2,
+        seats: Array.from({ length: 10 }, (_, i) => `A${i + 1}`) },
+    });
+    expect(created.status).toBe(201);
+    const ttId = created.body.ticket_type.id;
+    const pairs = Array.from({ length: 20 }, (_, i) => [`A${i % 10 + 1}`, `A${(i + 1) % 10 + 1}`]);
+    const { responses, evidence } = await race("seats", pairs.map((seats, i) => ({
+      method: "POST", path: `/api/events/${fixture.eventId}/orders`, opts: { token: buyers[i]!.token,
+        headers: { "idempotency-key": `seats-${i}` }, body: { items: [{ ticket_type_id: ttId, seats }] } },
+    })));
+    const winners = responses.flatMap((r, i) => r.status === 201 ? pairs[i]! : []);
+    expect(winners.length, evidence).toBeGreaterThan(0);
+    expect(new Set(winners).size, evidence).toBe(winners.length);
+    checkLosers(responses, "seat_unavailable", evidence);
+    const map = await t.api("GET", `/api/events/${fixture.eventId}/ticket-types/${ttId}/seats`);
+    expect(map.status).toBe(200);
+    expect(map.body.items).toHaveLength(10);
+    expect(map.body.items.filter((seat: { status: string }) => seat.status === "held")).toHaveLength(winners.length);
+    expect(map.body.items.filter((seat: { status: string }) => seat.status === "held").map((seat: { label: string }) => seat.label).sort()).toEqual([...winners].sort());
+  });
+
+  for (const kind of ["check-in", "refund", "transfer"] as const) {
+    it(`serializes transfer versus ${kind} over twenty fresh tickets`, async () => {
+      let transferWins = 0;
+      let otherWins = 0;
+      for (let round = 0; round < 20; round++) {
+        const buyer = buyers[0]!;
+        const recipient = buyers[1]!;
+        const bought = await buyTickets(t, buyer.token, fixture.eventId, fixture.ticketTypes[0].id);
+        const ticket = bought.tickets[0];
+        const transfer: Request = { method: "POST", path: `/api/tickets/${ticket.id}/transfer`,
+          opts: { token: buyer.token, body: { to_email: recipient.email } } };
+        const other: Request = kind === "check-in"
+          ? { method: "POST", path: `/api/orgs/${fixture.orgId}/events/${fixture.eventId}/check-in`,
+            opts: { token: fixture.owner.token, body: { code: ticket.code } } }
+          : kind === "refund"
+            ? { method: "POST", path: `/api/orgs/${fixture.orgId}/orders/${bought.order.id}/refunds`,
+              opts: { token: fixture.owner.token, headers: { "idempotency-key": `refund-${round}` }, body: { ticket_ids: [ticket.id] } } }
+            : { method: "POST", path: transfer.path,
+              opts: { token: buyer.token, body: { to_email: buyers[2]!.email } } };
+        // Alternate submission order to exercise both lock acquisition directions.
+        const requests = round % 2 === 0 ? [transfer, other] : [other, transfer];
+        const { responses, evidence } = await race(`transfer-${kind}-${round}`, requests);
+        const moved = responses[round % 2 === 0 ? 0 : 1]!;
+        const rival = responses[round % 2 === 0 ? 1 : 0]!;
+        if (moved.status === 200) transferWins++; else otherWins++;
+        if (kind === "check-in") {
+          expect((moved.status === 200 && rival.status === 404 && rival.body?.error?.code === "not_found")
+            || (rival.status === 200 && moved.status === 409 && moved.body?.error?.code === "ticket_checked_in"), evidence).toBe(true);
+        } else if (kind === "refund") {
+          expect(rival.status, evidence).toBe(201);
+          expect(moved.status === 200 || (moved.status === 409 && moved.body?.error?.code === "ticket_void"), evidence).toBe(true);
+          const holder = moved.status === 200 ? recipient : buyer;
+          const final = await t.api("GET", `/api/tickets/${ticket.id}`, { token: holder.token });
+          expect(final, evidence).toMatchObject({ status: 200, body: { ticket: { status: "void", holder_email: holder.email } } });
+        } else {
+          expect(statuses(responses), evidence).toEqual([200, 404]);
+          expect(responses.find((r) => r.status === 404)?.body?.error?.code, evidence).toBe("not_found");
+        }
+      }
+      console.log(`ADDENDUM_ROUNDS ${JSON.stringify({ kind, rounds: 20, transferWins, otherWins })}`);
+    }, 120_000);
+  }
 });

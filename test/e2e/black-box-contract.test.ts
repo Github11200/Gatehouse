@@ -774,7 +774,7 @@ test("webhook management is owner-only and exposes a secret just once", async ()
   expect((await page(deliveries, owner.token)).items).toEqual([]);
   await pageErrors(hooks, owner.token);
   await pageErrors(deliveries, owner.token);
-  await error(deliveries, { token: staff.token }, 404, "not_found");
+  await error(deliveries, { token: staff.token }, 403, "forbidden");
   await error(`${other.path}/webhooks/${body.webhook.id}/deliveries`, { token: outsider.token }, 404, "not_found");
   await ok(hook, { method: "DELETE", token: owner.token }, 204);
   await error(deliveries, { token: owner.token }, 404, "not_found");

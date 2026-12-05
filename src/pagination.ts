@@ -15,7 +15,7 @@ function cursorKey(secret: Buffer): Buffer {
 
 function encodeCursor(secret: Buffer, seq: number, scope: string): string {
   const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", cursorKey(secret), iv);
+  const cipher = createCipheriv("aes-256-gcm", cursorKey(secret), iv, { authTagLength: 16 });
   cipher.setAAD(Buffer.from(scope, "utf8"));
   const ciphertext = Buffer.concat([cipher.update(String(seq), "utf8"), cipher.final()]);
   return Buffer.concat([iv, ciphertext, cipher.getAuthTag()]).toString("base64url");
@@ -30,7 +30,7 @@ function decodeCursor(secret: Buffer, cursor: string, scope: string): number {
 
   let plaintext: string;
   try {
-    const decipher = createDecipheriv("aes-256-gcm", cursorKey(secret), data.subarray(0, 12));
+    const decipher = createDecipheriv("aes-256-gcm", cursorKey(secret), data.subarray(0, 12), { authTagLength: 16 });
     decipher.setAAD(Buffer.from(scope, "utf8"));
     decipher.setAuthTag(data.subarray(-16));
     plaintext = Buffer.concat([
