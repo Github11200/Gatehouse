@@ -1,4 +1,4 @@
-import { lookup, type LookupAddress } from "node:dns/promises";
+import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { ApiError } from "../errors.js";
 
@@ -71,7 +71,7 @@ export async function resolveSafe(hostname: string, allowed: string[]): Promise<
   const host = stripBrackets(hostname);
   const family = isIP(host);
   const exempt = isAllowedHost(host, allowed);
-  let answers: LookupAddress[];
+  let answers: { address: string; family: number }[];
   try {
     answers = family ? [{ address: host, family }] : await lookup(host, { all: true, verbatim: true });
   } catch {

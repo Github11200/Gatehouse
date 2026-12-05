@@ -11,7 +11,9 @@ const disallowed = {
   message: "Webhook URL resolves to a disallowed address",
 };
 
-beforeEach(() => lookupMock.mockReset());
+beforeEach(() => {
+  lookupMock.mockReset();
+});
 
 describe("isBlockedAddress", () => {
   it.each([

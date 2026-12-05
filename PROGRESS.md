@@ -20,9 +20,9 @@ Read this first if you are picking up the build. Newest entries at the bottom of
 | name | tool/model | owns | status |
 |---|---|---|---|
 | spec-guard | claude sonnet | ACCEPTANCE.md | running |
-| tz | pi gpt-6.2-sol | src/domain/tz.ts | running |
-| ssrf | pi gpt-6.2-sol | src/domain/ssrf.ts | running |
-| csv-img | pi gpt-6.1-terra | src/domain/csv.ts, image.ts | running |
+| tz | pi gpt-6.2-sol | src/domain/tz.ts | done, reviewed |
+| ssrf | pi gpt-6.2-sol | src/domain/ssrf.ts | done, reviewed |
+| csv-img | pi gpt-6.1-terra | src/domain/csv.ts, image.ts | done, reviewed |
 | orgs | pi gpt-6.2-sol | routes/orgs.ts | running |
 | events | pi gpt-6.2-sol | routes/events.ts (no cancel) | running |
 | webhooks | pi gpt-6.2-sol | routes/webhooks.ts, workers/outbox.ts | running |
@@ -40,3 +40,4 @@ Launch notes: pi needs `-ne` (extension conflict). opencode has no --model flag;
 ## Log
 - 10:52 scaffold committed (cedeebe): compose, schema, auth routes, 6 auth tests green.
 - 10:58 malformed-JSON precedence fix; clean compose start 16s; 9 workers launched.
+- 10:57 tz, ssrf, csv/image domain modules done + reviewed; 95 unit tests green. Claude workers were stuck on MCP prompt until now (press enter).
