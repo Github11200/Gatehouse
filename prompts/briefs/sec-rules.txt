@@ -1,0 +1,13 @@
+Goal: Gatehouse (SPEC.md) ticketing API; security is 25% of the score. All features are built (168 tests green). You turn the security rules below into ACCEPTANCE.md items and one integration test each, and fix any rule the code breaks.
+Rules (enforce every one):
+1. Cross-tenant access is always 404, never 403. Member forbidden in own org is 403. Precedence 401 > 404 > 403 > 400 > 409.
+2. IDs opaque and unguessable; ticket codes >=128 bits randomness, never sequential.
+3. Passwords scrypt only, 10-1024 chars; identical login-failure message; >10 failed logins per email in 60s -> 429 even with right password; tokens expire 24h; logout revokes; user objects never contain password hashes or tokens.
+4. Never store/log full card numbers (only card_last4); never log passwords, tokens, webhook secrets; no hardcoded credentials; config only from env.
+5. Webhooks: http/https only; reject loopback/private/link-local/metadata at registration AND delivery via DNS resolution; only exact case-insensitive WEBHOOK_ALLOWED_HOSTS exempt; no redirects; 5s timeout; async; 5 attempts with WEBHOOK_RETRY_BASE_SECONDS*2^(attempt-1); exactly one logical delivery per webhook; signature HMAC-SHA256(timestamp + "." + raw_body); no ticket codes in webhooks; secret only on creation.
+6. Attendee search treats % and _ literally; parameterised SQL everywhere (grep src for string-built SQL with user input).
+7. CSV export formula-injection safe; covers sniffed from bytes (PNG/JPEG) not filename/Content-Type; 413 for CSV >1MB or >1000 rows and cover >5MB.
+8. Malformed input, bad JSON, wrong types, huge strings -> 4xx never 500 (fuzz every route with a few bad bodies).
+Files you own: test/security.test.ts (new), and a new section "## Security rules" appended to ACCEPTANCE.md (one checkbox per rule, ticked only with the test name as evidence). Many rules already have tests elsewhere (grep test/); reference those instead of duplicating, add tests only for gaps. For rule 4 logs: buildApp(ctx, {logger}) in src/app.ts; you may extend its opts to accept a pino destination stream so a test can capture logs during register/login/pay/webhook creation and assert no secrets appear.
+If a rule is broken, fix it in the smallest way in the file that owns it, and list each fix in your report. Mirror conventions in existing tests (test/helpers.ts, test/fixtures.ts). Do not run npm install. Do not start subagents. Do not commit. Proceed autonomously; don't stop for approval.
+Done = `npx tsc -p tsconfig.json --noEmit` clean and `npx vitest run --exclude 'test/e2e/**'` all green. Report with: hc send t112 "sec-rules: <tests added>, <fixes made with file:line>, <rules already covered with test names>".

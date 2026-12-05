@@ -57,3 +57,4 @@ Launch notes: copilot: `copilot --allow-all-tools -i "<brief>"`. pi needs `-ne` 
 - 11:06 check-in/attendees/CSV/covers done (13/16 tests; 3 wait on cancel route). CSV ticket_type match is exact, case-sensitive.
 - 11:07 QA 20/25 vs compose; fixed: unknown body fields now 400 (parse() strict; parseQuery for query strings). Unit+integration 162/165 (3 wait on cancel). DECISIONS.md started.
 - 11:09 refunds/ledger/waitlist/cancel + orders functional tests done. Full non-e2e suite 168/168. All builders finished; only qa + copilot-sec (idle) remain.
+- 11:09 spawned sec-rules (pi sol): user's security rule list -> ACCEPTANCE.md section + tests + fixes. Sent qa verify, copilot rescan.
