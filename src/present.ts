@@ -86,3 +86,13 @@ export const presentTicket = (t: TicketRow, withCode = true) => ({
   checked_in_at: iso(t.checked_in_at),
   created_at: iso(t.created_at),
 });
+
+export interface RefundRow { id: string; order_id: string; amount_cents: number; ticket_ids: string[]; created_at: Date }
+export const presentRefund = (r: RefundRow) => ({
+  id: r.id, order_id: r.order_id, amount_cents: r.amount_cents, ticket_ids: r.ticket_ids, created_at: iso(r.created_at),
+});
+
+export interface LedgerEntryRow { id: string; order_id: string | null; type: string; amount_cents: number; created_at: Date }
+export const presentLedgerEntry = (e: LedgerEntryRow) => ({
+  id: e.id, order_id: e.order_id, type: e.type, amount_cents: e.amount_cents, created_at: iso(e.created_at),
+});
