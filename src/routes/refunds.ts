@@ -1,4 +1,104 @@
 import type { FastifyInstance } from "fastify";
+import { z } from "zod";
+import { requireMember, requireOwner, requireUser } from "../auth.js";
+import { LIMITS } from "../config.js";
 import type { Ctx } from "../context.js";
+import { tx } from "../db/pool.js";
+import { assertTransition, lockOrder, noNul } from "../domain/orders.js";
+import { refundTickets } from "../domain/refunds.js";
+import { promoteWaitlist } from "../domain/waitlist.js";
+import { ApiError, forbidden, invalid, notFound } from "../errors.js";
+import { sha256 } from "../ids.js";
+import { parsePage, toPage } from "../pagination.js";
+import { presentLedgerEntry, type LedgerEntryRow, type TicketRow } from "../present.js";
+import { parse } from "../validate.js";
 
-export function refundsRoutes(_app: FastifyInstance, _ctx: Ctx): void {}
+const RefundBody = z.object({
+  ticket_ids: z.array(z.string().min(1).max(200).refine(noNul, "invalid id")).min(1)
+    .refine((ids) => new Set(ids).size === ids.length, "ticket IDs must be unique"),
+});
+const KEY_PATTERN = new RegExp(`^[\\x20-\\x7E]{1,${LIMITS.idempotencyKeyMax}}$`);
+
+type OrgParams = { orgId: string };
+type RefundParams = OrgParams & { orderId: string };
+type LedgerSummary = { gross_cents: number; refunded_cents: number };
+
+export function refundsRoutes(app: FastifyInstance, ctx: Ctx): void {
+  app.post<{ Params: RefundParams }>("/api/orgs/:orgId/orders/:orderId/refunds", async (req, reply) => {
+    const user = await requireUser(ctx, req);
+    const { orgId, orderId } = req.params;
+    if (!noNul(orgId) || !noNul(orderId)) throw notFound("Order");
+    const role = await requireMember(ctx.db, orgId, user.id);
+    const { rows: [target] } = await ctx.db.query<{ event_id: string }>(
+      "SELECT event_id FROM orders WHERE id = $1 AND org_id = $2", [orderId, orgId],
+    );
+    if (!target) throw notFound("Order");
+    if (role !== "owner") throw forbidden();
+    const key = req.headers["idempotency-key"];
+    if (typeof key !== "string" || !KEY_PATTERN.test(key)) {
+      throw invalid(`Idempotency-Key header is required: 1 to ${LIMITS.idempotencyKeyMax} printable ASCII characters`);
+    }
+    const { ticket_ids: ticketIds } = parse(RefundBody, req.body);
+    const hash = sha256(JSON.stringify({ org_id: orgId, order_id: orderId, ticket_ids: [...ticketIds].sort() }));
+    const result = await tx(ctx.db, async (c) => {
+      const idem = [user.id, "refund", key];
+      const inserted = await c.query(
+        "INSERT INTO idempotency_keys (user_id, scope, key, request_hash) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+        [...idem, hash],
+      );
+      if (!inserted.rowCount) {
+        const { rows: [prior] } = await c.query<{ request_hash: string; status_code: number; response: unknown }>(
+          "SELECT request_hash, status_code, response FROM idempotency_keys WHERE user_id = $1 AND scope = $2 AND key = $3", idem,
+        );
+        if (!prior || prior.request_hash !== hash) throw new ApiError("idempotency_conflict", "Idempotency-Key was used with a different request");
+        return { status: prior.status_code, body: prior.response };
+      }
+      await c.query("SELECT id FROM events WHERE id = $1 FOR NO KEY UPDATE", [target.event_id]);
+      const locked = await lockOrder(c, orderId);
+      if (!locked) throw notFound("Order");
+      const { order, items, status } = locked;
+      assertTransition(status, "refunded");
+      const { rows: tickets } = await c.query<TicketRow>(
+        "SELECT * FROM tickets WHERE order_id = $1 ORDER BY id FOR UPDATE", [orderId],
+      );
+      const byId = new Map(tickets.map((ticket) => [ticket.id, ticket]));
+      if (ticketIds.some((id) => !byId.has(id))) throw invalid("Ticket does not belong to this order");
+      const selected = ticketIds.map((id) => byId.get(id)!);
+      if (selected.some((ticket) => ticket.status === "void")) throw new ApiError("already_refunded");
+      if (selected.some((ticket) => ticket.status === "checked_in")) throw new ApiError("ticket_checked_in");
+      const allVoid = tickets.filter((ticket) => ticket.status !== "void").length === selected.length;
+      const body = await refundTickets(c, order, items, selected, allVoid ? "refunded" : "partially_refunded");
+      await promoteWaitlist(ctx, c, selected.map((ticket) => ticket.ticket_type_id));
+      await c.query(
+        "UPDATE idempotency_keys SET status_code = 201, response = $4 WHERE user_id = $1 AND scope = $2 AND key = $3",
+        [...idem, JSON.stringify(body)],
+      );
+      return { status: 201, body };
+    });
+    return reply.status(result.status).send(result.body);
+  });
+
+  app.get<{ Params: OrgParams }>("/api/orgs/:orgId/ledger", async (req) => {
+    const user = await requireUser(ctx, req);
+    const { orgId } = req.params;
+    if (!noNul(orgId)) throw notFound("Organization");
+    await requireOwner(ctx.db, orgId, user.id);
+    const secret = ctx.config.cursorSecret;
+    const page = parsePage(req.query, secret);
+    const { rows } = await ctx.db.query<LedgerSummary & ((LedgerEntryRow & { seq: number }) | { id: null })>(
+      `SELECT summary.*, entries.*
+         FROM (SELECT COALESCE(sum(amount_cents) FILTER (WHERE type = 'payment'), 0)::bigint AS gross_cents,
+                      COALESCE(sum(amount_cents) FILTER (WHERE type = 'refund'), 0)::bigint AS refunded_cents
+                 FROM ledger_entries WHERE org_id = $1) summary
+         LEFT JOIN (SELECT id, seq, order_id, type, amount_cents, created_at
+                      FROM ledger_entries WHERE org_id = $1 AND seq > $2 ORDER BY seq LIMIT $3) entries ON true
+         ORDER BY entries.seq`,
+      [orgId, page.after, page.limit + 1],
+    );
+    const { gross_cents, refunded_cents } = rows[0]!;
+    return {
+      ...toPage(rows.filter((row) => row.id !== null), page, secret, presentLedgerEntry),
+      summary: { gross_cents, refunded_cents, net_cents: gross_cents - refunded_cents },
+    };
+  });
+}

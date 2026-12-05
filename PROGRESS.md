@@ -29,9 +29,10 @@ Gatehouse is the backend of a simplified Luma-style event platform: orgs host ev
 | orgs | pi gpt-6.2-sol | routes/orgs.ts | done, killed |
 | events | pi gpt-6.2-sol | routes/events.ts (no cancel) | done, killed |
 | webhooks | pi gpt-6.2-sol | routes/webhooks.ts, workers/outbox.ts | done, killed |
-| orders | claude opus | routes/orders.ts, domain/orders.ts, workers/expiry.ts, test/fixtures.ts | running |
+| orders | claude opus | routes/orders.ts, domain/orders.ts, workers/expiry.ts, test/fixtures.ts | done, killed |
 | attendees | pi gpt-6.2-sol | routes/checkin.ts, attendees.ts, covers.ts | done, killed (3 cancel-dependent tests pending: rerun test/checkin test/attendees test/covers after cancel lands) |
 | copilot-sec | copilot (gpt-6-luna) | SECURITY-REVIEW.md (read-only review; send "rescan") | running |
+| refunds | pi gpt-6.2-sol | refunds, ledger, waitlist, cancel cascade | done, killed |
 | qa | opencode gpt-6.2-sol | test/e2e/* black-box vs docker compose | running |
 
 Cleanup: kill finished workers with `hc kill <name> && hc rm <name>` (rm alone fails on live terminals).
@@ -55,3 +56,4 @@ Launch notes: copilot: `copilot --allow-all-tools -i "<brief>"`. pi needs `-ne` 
 - 11:03 webhooks done + reviewed (9 tests; IP-pinned delivery, no redirects, SKIP LOCKED outbox; at-least-once across a crash mid-send, same event id). Added refund/ledger presenters.
 - 11:06 check-in/attendees/CSV/covers done (13/16 tests; 3 wait on cancel route). CSV ticket_type match is exact, case-sensitive.
 - 11:07 QA 20/25 vs compose; fixed: unknown body fields now 400 (parse() strict; parseQuery for query strings). Unit+integration 162/165 (3 wait on cancel). DECISIONS.md started.
+- 11:09 refunds/ledger/waitlist/cancel + orders functional tests done. Full non-e2e suite 168/168. All builders finished; only qa + copilot-sec (idle) remain.

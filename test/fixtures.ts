@@ -65,3 +65,13 @@ export async function buyTickets(t: TestApp, token: string, eventId: string, tic
   if (p.status !== 200) throw new Error(`pay ${p.status} ${JSON.stringify(p.body)}`);
   return p.body;
 }
+
+// Org owned by ownerToken with one published event carrying the given ticket types.
+export async function createOrgWithPublishedEvent(t: TestApp, ownerToken: string, ticketTypes: TicketTypeInput[] = [{}]) {
+  const orgId = await createOrg(t, ownerToken);
+  const { eventId, ticketTypes: types } = await createEvent(t, ownerToken, orgId, ticketTypes);
+  return { orgId, eventId, ticketTypes: types };
+}
+
+export const pay = (t: TestApp, token: string, orderId: string, card_number: unknown = CARD_OK) =>
+  t.api("POST", `/api/orders/${orderId}/pay`, { token, body: { card_number } });
