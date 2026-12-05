@@ -18,12 +18,20 @@ const failures = new Map<string, number[]>();
 const windowMs = LIMITS.loginFailureWindowSeconds * 1000;
 
 const SWEEP_AT = 10_000;
+// Hard cap. Evicting the oldest key can't be abused to reset a victim's counter:
+// filling 100k keys inside one window takes 100k scrypt checks, far beyond throughput.
+const MAX_TRACKED = 100_000;
 
 // Bounded memory: once many emails are tracked, drop every expired entry.
 function sweepFailures(now: number): void {
   if (failures.size < SWEEP_AT) return;
   for (const [key, list] of failures) {
     if (list.every((t) => now - t >= windowMs)) failures.delete(key);
+  }
+  while (failures.size >= MAX_TRACKED) {
+    const oldest = failures.keys().next().value;
+    if (oldest === undefined) break;
+    failures.delete(oldest);
   }
 }
 

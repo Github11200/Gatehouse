@@ -1,7 +1,7 @@
-# Security review
+# Final security review
 
-| Severity | File:line | Concrete exploit (request -> response) | Minimal fix |
-|---|---|---|---|
-| medium | `src/domain/ssrf.ts:8-14,70-85` | An org owner creates a webhook with `url: "http://192.0.0.1/"`; `resolveSafe("192.0.0.1", [])` accepts it (`{ address: "192.0.0.1", family: 4 }`), and the dispatcher attempts a POST there when a subscribed event fires. Non-global special-use ranges such as `192.0.0.0/24` are not blocked. | Reject all non-global/special-use IPv4 and IPv6 destinations (including `192.0.0.0/24`) at creation and delivery. |
-| medium | `src/routes/auth.ts:16,19-23,62-64` | Repeated `POST /api/auth/login` requests with distinct unknown email addresses and wrong passwords create a new `failures` entry each time. Expired entries are only pruned when that same key is tried again, so unique addresses accumulate for the process lifetime and can exhaust memory. | Bound the map and evict expired entries globally, or use a bounded shared rate limiter with global/IP limits. |
-| low | `src/routes/webhooks.ts:42-48` | With a valid bearer token, `GET /api/orgs/%00/webhooks` reaches `requireOwner`/`roleIn` with a NUL-containing org ID; verified response is `500 {"error":{"code":"internal_error",...}}`. | Reject NUL-containing org IDs before membership queries, as other org routes do. |
+| Prior finding | Status | Severity | File:line | Evidence / exploit | Minimal fix |
+|---|---|---|---|---|---|
+| SSRF filter misses special-use ranges | Not fixed overall (partial) | medium | `src/domain/ssrf.ts:17-50,70-85` | The earlier `192.0.0.1` case is now rejected, but verified `resolveSafe("2001:2::1", [])` and `resolveSafe("2001:10::1", [])` still succeed. An owner can create a webhook targeting one of these non-global IPv6 ranges; the dispatcher resolves and attempts the POST there. | Deny the remaining non-global IPv6 ranges, including `2001:2::/48` and ORCHID `2001:10::/28`/`2001:20::/28`, or use a maintained global-unicast classifier. |
+| Login failure map can exhaust memory | Not fixed | medium | `src/routes/auth.ts:20-27,68-89` | With >10,000 distinct failed-login email addresses within the 60-second window, `sweepFailures` finds no expired entries and each request adds another map key; there is no hard cap. | Enforce a hard bound and global/IP throttling; evict or reject new keys when full. |
+| NUL org ID returns 500 | Fixed | — | `src/app.ts:53-59` | PostgreSQL `22021` errors for a NUL-containing route parameter now return 404. Verified `GET /api/orgs/%00/webhooks` returns `404 {"error":{"code":"not_found",...}}` through `app.inject`. | — |

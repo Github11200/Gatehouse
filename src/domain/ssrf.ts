@@ -44,9 +44,11 @@ export function isBlockedAddress(ip: string): boolean {
     return blockedIPv4(g >>> 8, g & 0xff);
   }
   if (a === 0x2002) return blockedIPv4(b >>> 8, b & 0xff);
-  // 2001:db8::/32 documentation, 2001::/32 Teredo, 100::/64 discard.
-  if (a === 0x2001 && (b === 0x0db8 || b === 0)) return true;
-  if (a === 0x0100 && b === 0 && c === 0 && d === 0) return true;
+  // Allowlist: only global unicast 2000::/3, minus 2001::/23 (IETF protocol
+  // assignments: Teredo, benchmarking, ORCHID) and the documentation ranges.
+  if ((a & 0xe000) !== 0x2000) return true;
+  if (a === 0x2001 && (b < 0x0200 || b === 0x0db8)) return true;
+  if (a === 0x3fff && b < 0x1000) return true; // 3fff::/20 documentation (RFC 9637)
   return false;
 }
 

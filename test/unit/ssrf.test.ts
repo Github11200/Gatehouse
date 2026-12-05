@@ -116,3 +116,12 @@ describe("special-use ranges from security review", () => {
     expect(isBlockedAddress("2606:4700:4700::1111")).toBe(false);
   });
 });
+
+describe("IPv6 allowlist from final security review", () => {
+  it.each(["2001:2::1", "2001:10::1", "2001:20::1", "2001:1ff::1", "3fff::1", "4000::1", "::2"])("blocks non-global %s", (ip) => {
+    expect(isBlockedAddress(ip)).toBe(true);
+  });
+  it.each(["2606:4700:4700::1111", "2001:4860:4860::8888", "2a00:1450::1"])("allows global unicast %s", (ip) => {
+    expect(isBlockedAddress(ip)).toBe(false);
+  });
+});

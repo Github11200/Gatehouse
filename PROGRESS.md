@@ -66,3 +66,4 @@ Launch notes: copilot: `copilot --allow-all-tools -i "<brief>"`. pi needs `-ne` 
 - 11:17 sec-rules done (5 security tests, input-hardening fixes across routes; 183/183). Its app.ts log edits rode into 07bf62e; 500s now log route/errName/errCode only. Rule 4 left unticked: compose DB default is deliberate (see DECISIONS).
 - 11:19 perf done: all p95 < 500ms (lists 16-38ms; create spread 64ms; create on one hot ticket type 384-433ms = lock queueing, thin margin). Lever: test/perf/{seed.sql,load.ts,README.md}.
 - 11:21 closing tasks started on copilot: gate (ACCEPTANCE.md final gate), clean-start (compose + e2e), copilot-sec final rescan.
+- 11:23 clean-start (copilot): health 12.2s, e2e 43/43, restart+reset ok, README ok. Final rescan: 2 medium -> fixed (IPv6 allowlist 2000::/3 minus special blocks; login map hard cap 100k). OPEN for user: gate's test 'requires deployment credentials...' fails on compose DB defaults.
