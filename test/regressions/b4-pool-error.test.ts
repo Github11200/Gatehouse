@@ -27,6 +27,7 @@ it("keeps the process alive and serves queries after an idle backend is terminat
   const { rows } = await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
   client.release();
 
+  const poolError = new Promise<Error>((resolve) => pool.once("error", resolve));
   const terminator = await retryOnConnectionLimit(async () => {
     const connection = new pg.Client({ connectionString: databaseUrl });
     try {
@@ -43,7 +44,7 @@ it("keeps the process alive and serves queries after an idle backend is terminat
     await terminator.end();
   }
 
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await poolError;
   expect(() => process.kill(process.pid, 0)).not.toThrow();
   await expect(pool.query("SELECT 1 AS alive")).resolves.toMatchObject({ rows: [{ alive: 1 }] });
-});
+}, 30_000);
