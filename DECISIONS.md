@@ -12,7 +12,7 @@ Judgment calls where docs/SPEC.md, Addendum A (Teams) or Addendum B (promo codes
 | Tokens | Random 256-bit bearer tokens; only a SHA-256 hash is stored; 24h expiry; logout revokes. | Leaked DB rows can't be replayed as tokens. |
 | Passwords | scrypt (N=16384, r=8, p=1, 16-byte salt). | Spec allows bcrypt/scrypt/argon2; scrypt is built into Node, no native dependency. |
 | IDs | Prefixed 128-bit random (`evt_…`, `ord_…`). Ticket codes are 160-bit random. | Unguessable; prefix only aids debugging. |
-| Cursors | HMAC-signed sequence numbers. A forged or foreign cursor returns 400. Signing key from `CURSOR_SECRET`, else random per process (cursors then die on restart). | "A cursor the server didn't issue returns 400". |
+| Cursors | Sequence numbers encrypted with AES-256-GCM, bound to the list that issued them. A forged or foreign cursor returns 400. Key from `CURSOR_SECRET`; when empty, a key is generated once and stored in `app_secrets`, so cursors survive restarts. | "A cursor the server didn't issue returns 400". |
 | Local times | Accept `YYYY-MM-DDTHH:mm` and `YYYY-MM-DDTHH:mm:ss`. | Spec example is minute precision; seconds are harmless. |
 | Member add | Resolve the referenced email before validating the role. | 404 for an unknown existing-user email, even if the role is invalid. |
 | Event row locks | `FOR NO KEY UPDATE`, never `FOR UPDATE`. Lock order: event -> ticket types (sorted) -> orders. | Order inserts take FK key-share locks on the event; this avoids deadlocks. |

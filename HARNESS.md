@@ -34,7 +34,7 @@ docs/SPEC.md + Addendum A + Addendum B
 
 ## Final test pipeline (2026-12-05)
 
-The last run before submission added no features. Each phase ran as `hc` subagents with written briefs. Each agent wrote a report, and the lead fixed only critical and high findings, each with a regression test.
+The last run before submission added no features. Each phase ran as `hc` subagents with written briefs. Each agent wrote a report, and the lead fixed every confirmed finding (critical, high, medium and low), each with a regression test.
 
 ```text
 phase 0  clean clone + working-tree diff -> docker compose up (12.0 s to health)
@@ -55,7 +55,7 @@ phase 4  live Addendum B races over HTTP (promo cap, same-user promo, same key,
    |
 phase 5  review: interrogate adversaries (money + seats, access + transfers)
          and thermo-nuclear reviews (security, code quality); lead fixes
-         critical/high with regression tests
+         every confirmed finding with a regression test
    |
 phase 6  cleanup and docs: README.md, HARNESS.md, DECISIONS.md,
          docs/ACCEPTANCE.md, docs/PROGRESS.md, docs/SECURITY_FINDINGS.md

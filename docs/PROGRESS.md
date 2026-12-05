@@ -12,7 +12,7 @@ Gatehouse is the backend of a simplified Luma-style event platform: orgs host ev
 - Clean-start check: `docker compose down -v && docker compose up -d --build`, health in ~16s (measured 10:58).
 
 ## Architecture (fixed; build on it)
-- `src/config.ts` every spec value. `src/errors.ts` codes. `src/present.ts` response shapes. `src/pagination.ts` signed seq cursors.
+- `src/config.ts` every spec value. `src/errors.ts` codes. `src/present.ts` response shapes. `src/pagination.ts` AES-256-GCM encrypted, list-bound seq cursors (key persisted in `app_secrets`).
 - `src/db/schema.sql` the full schema, applied at boot (idempotent, advisory lock).
 - Inventory: `src/domain/inventory.ts`. Lock ticket_types (sorted ids, FOR UPDATE) BEFORE orders. remaining = quantity - non-void tickets - live pending holds.
 - Webhooks: `emitWebhook()` writes to outbox in the same tx; `src/workers/outbox.ts` delivers.
@@ -105,4 +105,4 @@ Fixed in this run (each with a regression test):
 5. LOW: `.env` added to `.gitignore` and `.dockerignore` (it was never tracked).
 6. Hardening: npm/npx removed from the runtime image (Trivy 24 CVEs to 0); explicit GCM auth tag length (`src/pagination.ts`).
 
-Open, below the fix bar: see SECURITY_FINDINGS.md (one medium on error precedence, two lows).
+Fixed after the docs pass (226f169, regression tests in test/edge-precedence.test.ts): the medium on order-creation error precedence (every 400 before any 409) and two lows (path ids over 100 characters returned 400 before 401/404; an empty JSON PATCH body returned 200). Nothing in the app is open; see SECURITY_FINDINGS.md.
