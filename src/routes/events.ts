@@ -1,4 +1,223 @@
 import type { FastifyInstance } from "fastify";
+import { z } from "zod";
+import { requireMember, requireUser } from "../auth.js";
+import { LIMITS } from "../config.js";
 import type { Ctx } from "../context.js";
+import { tx, type Client } from "../db/pool.js";
+import { lockTicketTypes, remainingByType, REMAINING_SQL } from "../domain/inventory.js";
+import { isValidZone, localToUtc } from "../domain/tz.js";
+import { ApiError, invalid, notFound } from "../errors.js";
+import { newId } from "../ids.js";
+import { parsePage, toPage } from "../pagination.js";
+import { presentEvent, presentTicketType, type EventRow, type TicketTypeRow } from "../present.js";
+import { int, nonEmpty, parse, str, utcTimestamp } from "../validate.js";
 
-export function eventsRoutes(_app: FastifyInstance, _ctx: Ctx): void {}
+const localTime = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/, "must be YYYY-MM-DDTHH:mm");
+const noNul = (s: string) => !s.includes("\0");
+const EventBody = z.object({
+  title: nonEmpty().refine(noNul),
+  description: str().refine(noNul).optional(),
+  timezone: str().refine(isValidZone, "must be an IANA time zone"),
+  starts_at_local: localTime,
+  ends_at_local: localTime,
+}).strict();
+const timestamp = utcTimestamp().pipe(z.iso.datetime({ offset: true })).transform((s) => new Date(s));
+const TicketBody = z.object({
+  name: nonEmpty().refine(noNul),
+  price_cents: int(0, LIMITS.priceMax),
+  quantity: int(1, LIMITS.quantityMax),
+  max_per_order: int(1, LIMITS.maxPerOrderMax).optional(),
+  sales_start: timestamp.optional(),
+  sales_end: timestamp.optional(),
+}).strict();
+const EventPatch = EventBody.partial();
+const TicketPatch = TicketBody.partial();
+const EmptyBody = z.strictObject({});
+
+const orgEvents = "/api/orgs/:orgId/events";
+const orgEvent = `${orgEvents}/:eventId`;
+const publicEvents = "/api/events";
+type OrgParams = { orgId: string };
+type EventParams = OrgParams & { eventId: string };
+type TicketParams = EventParams & { ttId: string };
+
+function eventFields(data: z.infer<typeof EventBody>) {
+  const start = localToUtc(data.starts_at_local, data.timezone);
+  const end = localToUtc(data.ends_at_local, data.timezone);
+  if (end <= start) throw invalid("ends_at must be after starts_at");
+  return [data.title, data.description ?? "", data.timezone, data.starts_at_local, data.ends_at_local, start, end];
+}
+
+function salesWindow(start: Date | null, end: Date | null): void {
+  if (start && end && end <= start) throw invalid("sales_end must be after sales_start");
+}
+
+function requireActive(event: EventRow): void {
+  if (event.status === "cancelled") throw new ApiError("event_cancelled");
+}
+
+async function memberOf(c: Client, orgId: string, userId: string): Promise<void> {
+  if (!noNul(orgId)) throw notFound("Organization");
+  await requireMember(c, orgId, userId);
+}
+
+async function memberEvent(c: Client, { orgId, eventId }: EventParams, userId: string, lock = false): Promise<EventRow> {
+  await memberOf(c, orgId, userId);
+  if (!noNul(eventId)) throw notFound("Event");
+  const r = await c.query<EventRow>(`SELECT * FROM events WHERE org_id = $1 AND id = $2${lock ? " FOR NO KEY UPDATE" : ""}`, [orgId, eventId]);
+  if (!r.rows[0]) throw notFound("Event");
+  return r.rows[0];
+}
+
+async function ticketTypes(c: Client, eventId: string, ttId?: string): Promise<TicketTypeRow[]> {
+  const r = await c.query<TicketTypeRow>(
+    `SELECT tt.*, (${REMAINING_SQL})::int AS remaining FROM ticket_types tt
+     WHERE tt.event_id = $1${ttId === undefined ? "" : " AND tt.id = $2"} ORDER BY tt.seq`,
+    ttId === undefined ? [eventId] : [eventId, ttId],
+  );
+  return r.rows;
+}
+
+export function eventsRoutes(app: FastifyInstance, ctx: Ctx): void {
+  const secret = ctx.config.cursorSecret;
+
+  app.post<{ Params: OrgParams }>(orgEvents, async (req, reply) => {
+    const user = await requireUser(ctx, req);
+    const { orgId } = req.params;
+    const event = await tx(ctx.db, async (c) => {
+      await memberOf(c, orgId, user.id);
+      const fields = eventFields(parse(EventBody, req.body));
+      const r = await c.query<EventRow>(
+        `INSERT INTO events (id, org_id, title, description, timezone, starts_at_local, ends_at_local, starts_at, ends_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+        [newId("evt"), orgId, ...fields],
+      );
+      return presentEvent(r.rows[0]!);
+    });
+    return reply.status(201).send({ event });
+  });
+
+  app.get<{ Params: OrgParams }>(orgEvents, async (req) => {
+    const user = await requireUser(ctx, req);
+    const { orgId } = req.params;
+    await memberOf(ctx.db, orgId, user.id);
+    const page = parsePage(req.query, secret);
+    const r = await ctx.db.query<EventRow & { seq: number }>(
+      "SELECT * FROM events WHERE org_id = $1 AND seq > $2 ORDER BY seq LIMIT $3",
+      [orgId, page.after, page.limit + 1],
+    );
+    return toPage(r.rows, page, secret, presentEvent);
+  });
+
+  app.get<{ Params: EventParams }>(orgEvent, async (req) => {
+    const user = await requireUser(ctx, req);
+    const event = await memberEvent(ctx.db, req.params, user.id);
+    const types = await ticketTypes(ctx.db, event.id);
+    return { event: presentEvent(event), ticket_types: types.map(presentTicketType) };
+  });
+
+  app.patch<{ Params: EventParams }>(orgEvent, async (req) => {
+    const user = await requireUser(ctx, req);
+    return tx(ctx.db, async (c) => {
+      const event = await memberEvent(c, req.params, user.id, true);
+      const patch = parse(EventPatch, req.body);
+      const fields = eventFields({ ...event, ...patch });
+      requireActive(event);
+      if (Object.keys(patch).length === 0) return { event: presentEvent(event) };
+      const r = await c.query<EventRow>(
+        `UPDATE events SET title = $2, description = $3, timezone = $4, starts_at_local = $5, ends_at_local = $6,
+         starts_at = $7, ends_at = $8, updated_at = now() WHERE id = $1 RETURNING *`,
+        [event.id, ...fields],
+      );
+      return { event: presentEvent(r.rows[0]!) };
+    });
+  });
+
+  app.post<{ Params: EventParams }>(`${orgEvent}/publish`, async (req) => {
+    const user = await requireUser(ctx, req);
+    return tx(ctx.db, async (c) => {
+      const event = await memberEvent(c, req.params, user.id, true);
+      parse(EmptyBody, req.body);
+      requireActive(event);
+      if (event.status === "published") return { event: presentEvent(event) };
+      const types = await c.query("SELECT 1 FROM ticket_types WHERE event_id = $1 LIMIT 1", [event.id]);
+      if (!types.rowCount) throw new ApiError("no_ticket_types");
+      const r = await c.query<EventRow>("UPDATE events SET status = 'published', updated_at = now() WHERE id = $1 RETURNING *", [event.id]);
+      return { event: presentEvent(r.rows[0]!) };
+    });
+  });
+
+  app.post<{ Params: EventParams }>(`${orgEvent}/ticket-types`, async (req, reply) => {
+    const user = await requireUser(ctx, req);
+    const ticket_type = await tx(ctx.db, async (c) => {
+      const event = await memberEvent(c, req.params, user.id, true);
+      const body = parse(TicketBody, req.body);
+      const start = body.sales_start ?? null;
+      const end = body.sales_end ?? null;
+      salesWindow(start, end);
+      requireActive(event);
+      const id = newId("tt");
+      await c.query(
+        `INSERT INTO ticket_types (id, event_id, name, price_cents, quantity, max_per_order, sales_start, sales_end)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [id, event.id, body.name, body.price_cents, body.quantity, body.max_per_order ?? LIMITS.maxPerOrderDefault, start, end],
+      );
+      return presentTicketType((await ticketTypes(c, event.id, id))[0]!);
+    });
+    return reply.status(201).send({ ticket_type });
+  });
+
+  app.patch<{ Params: TicketParams }>(`${orgEvent}/ticket-types/:ttId`, async (req) => {
+    const user = await requireUser(ctx, req);
+    const { ttId } = req.params;
+    return tx(ctx.db, async (c) => {
+      const event = await memberEvent(c, req.params, user.id, true);
+      if (!noNul(ttId)) throw notFound("Ticket type");
+      const r = await c.query<Omit<TicketTypeRow, "remaining">>("SELECT * FROM ticket_types WHERE event_id = $1 AND id = $2", [event.id, ttId]);
+      const type = r.rows[0];
+      if (!type) throw notFound("Ticket type");
+      const body = parse(TicketPatch, req.body);
+      const start = body.sales_start ?? type.sales_start;
+      const end = body.sales_end ?? type.sales_end;
+      salesWindow(start, end);
+      requireActive(event);
+      const quantity = body.quantity ?? type.quantity;
+      if (Object.keys(body).length !== 0) {
+        await lockTicketTypes(c, [ttId]);
+        if (quantity < type.quantity) {
+          const remaining = (await remainingByType(c, [ttId])).get(ttId)!;
+          if (quantity < type.quantity - remaining) throw new ApiError("quantity_below_sold");
+        }
+        await c.query(
+          `UPDATE ticket_types SET name = $2, price_cents = $3, quantity = $4, max_per_order = $5,
+           sales_start = $6, sales_end = $7 WHERE id = $1`,
+          [ttId, body.name ?? type.name, body.price_cents ?? type.price_cents, quantity, body.max_per_order ?? type.max_per_order, start, end],
+        );
+      }
+      return { ticket_type: presentTicketType((await ticketTypes(c, event.id, ttId))[0]!) };
+    });
+  });
+
+  app.get<{ Querystring: { org?: string } }>(publicEvents, async (req) => {
+    const page = parsePage(req.query, secret);
+    const slug = req.query.org;
+    if (slug !== undefined && typeof slug !== "string") throw invalid("org must be a slug");
+    if (slug !== undefined && !LIMITS.slugPattern.test(slug)) return toPage([], page, secret, presentEvent);
+    const r = await ctx.db.query<EventRow & { seq: number }>(
+      `SELECT * FROM events WHERE status = 'published' AND seq > $1
+       ${slug === undefined ? "" : "AND org_id = (SELECT id FROM orgs WHERE slug = $3)"} ORDER BY seq LIMIT $2`,
+      slug === undefined ? [page.after, page.limit + 1] : [page.after, page.limit + 1, slug],
+    );
+    return toPage(r.rows, page, secret, presentEvent);
+  });
+
+  app.get<{ Params: { eventId: string } }>(`${publicEvents}/:eventId`, async (req) => {
+    const { eventId } = req.params;
+    if (!noNul(eventId)) throw notFound("Event");
+    const r = await ctx.db.query<EventRow>("SELECT * FROM events WHERE id = $1 AND status = 'published'", [eventId]);
+    const event = r.rows[0];
+    if (!event) throw notFound("Event");
+    const types = await ticketTypes(ctx.db, event.id);
+    return { event: presentEvent(event), ticket_types: types.map(presentTicketType) };
+  });
+}

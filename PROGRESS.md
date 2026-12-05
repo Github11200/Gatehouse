@@ -19,18 +19,20 @@ Read this first if you are picking up the build. Newest entries at the bottom of
 ## Subagents (herdr; `hc ls`, `hc read <name>`). Briefs in prompts/briefs/
 | name | tool/model | owns | status |
 |---|---|---|---|
-| spec-guard | claude sonnet | ACCEPTANCE.md | running |
-| tz | pi gpt-6.2-sol | src/domain/tz.ts | done, reviewed |
-| ssrf | pi gpt-6.2-sol | src/domain/ssrf.ts | done, reviewed |
-| csv-img | pi gpt-6.1-terra | src/domain/csv.ts, image.ts | done, reviewed |
-| orgs | pi gpt-6.2-sol | routes/orgs.ts | done, reviewed |
-| events | pi gpt-6.2-sol | routes/events.ts (no cancel) | running |
+| spec-guard | claude sonnet | ACCEPTANCE.md | done, killed |
+| tz | pi gpt-6.2-sol | src/domain/tz.ts | done, killed |
+| ssrf | pi gpt-6.2-sol | src/domain/ssrf.ts | done, killed |
+| csv-img | pi gpt-6.1-terra | src/domain/csv.ts, image.ts | done, killed |
+| orgs | pi gpt-6.2-sol | routes/orgs.ts | done, killed |
+| events | pi gpt-6.2-sol | routes/events.ts (no cancel) | done, killed |
 | webhooks | pi gpt-6.2-sol | routes/webhooks.ts, workers/outbox.ts | running |
 | orders | claude opus | routes/orders.ts, domain/orders.ts, workers/expiry.ts, test/fixtures.ts | running |
 | attendees | pi gpt-6.2-sol | routes/checkin.ts, attendees.ts, covers.ts | running |
 | copilot-sec | copilot (gpt-6-luna) | SECURITY-REVIEW.md (read-only review; send "rescan") | running |
 | qa | opencode gpt-6.2-sol | test/e2e/* black-box vs docker compose | running |
 
+Cleanup: kill finished workers with `hc kill <name> && hc rm <name>` (rm alone fails on live terminals).
+Lock order everywhere: events row -> ticket_types (sorted) -> orders.
 Launch notes: copilot: `copilot --allow-all-tools -i "<brief>"`. pi needs `-ne` (extension conflict). opencode has no --model flag; model pinned in repo `opencode.json`. Claude needs the folder-trust dialog accepted (`hc keys <name> down enter`).
 
 ## Next
@@ -44,3 +46,4 @@ Launch notes: copilot: `copilot --allow-all-tools -i "<brief>"`. pi needs `-ne` 
 - 10:57 tz, ssrf, csv/image domain modules done + reviewed; 95 unit tests green. Claude workers were stuck on MCP prompt until now (press enter).
 - 10:58 orgs/members done + reviewed (8 tests); fixed member-add body validation order.
 - 10:58 copilot-sec security reviewer launched. Policy: pi is the main builder; copilot for independent review.
+- 10:59 events done + reviewed (7 tests; local times now accept optional :ss). ACCEPTANCE.md: 133 items. test/fixtures.ts written by lead. Finished workers killed.
