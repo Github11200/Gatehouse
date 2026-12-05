@@ -1,5 +1,3 @@
-import { randomBytes } from "node:crypto";
-
 // Every value the spec (or an addendum) could change lives here.
 export const LIMITS = {
   passwordMin: 10,
@@ -49,6 +47,7 @@ export interface Config {
   webhookRetryBaseSeconds: number;
   webhookAllowedHosts: string[];
   cursorSecret: Buffer;
+  cursorSecretConfigured: boolean;
   sweepIntervalMs: number;
 }
 
@@ -72,7 +71,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       .split(",")
       .map((h) => h.trim().toLowerCase())
       .filter(Boolean),
-    cursorSecret: env.CURSOR_SECRET ? Buffer.from(env.CURSOR_SECRET) : randomBytes(32),
+    cursorSecret: env.CURSOR_SECRET ? Buffer.from(env.CURSOR_SECRET) : Buffer.alloc(0),
+    cursorSecretConfigured: Boolean(env.CURSOR_SECRET),
     sweepIntervalMs: intEnv(env, "SWEEP_INTERVAL_MS", 1000),
   };
 }

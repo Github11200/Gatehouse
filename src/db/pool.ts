@@ -1,5 +1,7 @@
+import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import pg from "pg";
+import type { Config } from "../config.js";
 
 // int8 (bigint) columns hold cents and counts that fit in a JS number.
 pg.types.setTypeParser(20, (v) => Number(v));
@@ -28,6 +30,20 @@ export async function applySchema(db: Db): Promise<void> {
     await c.query("SELECT pg_advisory_unlock(7231)").catch(() => {});
     c.release();
   }
+}
+
+export async function loadCursorSecret(db: Db, config: Config): Promise<Buffer> {
+  if (config.cursorSecretConfigured) return config.cursorSecret;
+
+  await db.query(
+    "INSERT INTO app_secrets (name, value) VALUES ('cursor', $1) ON CONFLICT (name) DO NOTHING",
+    [randomBytes(32)],
+  );
+  const { rows: [secret] } = await db.query<{ value: Buffer }>(
+    "SELECT value FROM app_secrets WHERE name = 'cursor'",
+  );
+  if (!secret) throw new Error("Cursor secret was not persisted");
+  return secret.value;
 }
 
 const RETRYABLE = new Set(["40001", "40P01"]);

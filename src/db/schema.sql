@@ -1,6 +1,11 @@
 -- Applied at startup under an advisory lock. Every statement is idempotent.
 -- Ordering column: `seq` (bigserial) gives "oldest first" and backs opaque cursors.
 
+CREATE TABLE IF NOT EXISTS app_secrets (
+  name  text PRIMARY KEY,
+  value bytea NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS users (
   id            text PRIMARY KEY,
   seq           bigserial UNIQUE,

@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import pg from "pg";
 import { buildApp } from "../src/app.js";
 import { loadConfig, type Config } from "../src/config.js";
-import { applySchema, createPool } from "../src/db/pool.js";
+import { applySchema, createPool, loadCursorSecret } from "../src/db/pool.js";
 import { startWorkers } from "../src/workers/index.js";
 
 // Each test file gets its own database on the test Postgres, so files (and
@@ -18,15 +18,18 @@ export interface TestApp {
 }
 
 export async function startTestApp(env: Record<string, string> = {}): Promise<TestApp> {
-  const dbName = `t_${randomBytes(6).toString("hex")}`;
-  const admin = new pg.Client({ connectionString: ADMIN_URL });
-  await admin.connect();
-  await admin.query(`CREATE DATABASE ${dbName}`);
-  await admin.end();
-  const dbUrl = ADMIN_URL.replace(/\/[^/]*$/, `/${dbName}`);
+  const dbName = env.DATABASE_URL ? undefined : `t_${randomBytes(6).toString("hex")}`;
+  if (dbName) {
+    const admin = new pg.Client({ connectionString: ADMIN_URL });
+    await admin.connect();
+    await admin.query(`CREATE DATABASE ${dbName}`);
+    await admin.end();
+  }
+  const dbUrl = env.DATABASE_URL ?? ADMIN_URL.replace(/\/[^/]*$/, `/${dbName}`);
   const config = loadConfig({ DATABASE_URL: dbUrl, SWEEP_INTERVAL_MS: "200", ...env });
-  const db = createPool(dbUrl);
+  const db = createPool(config.databaseUrl);
   await applySchema(db);
+  config.cursorSecret = await loadCursorSecret(db, config);
   const ctx = { db, config };
   const app = await buildApp(ctx);
   await app.listen({ port: 0, host: "127.0.0.1" });
@@ -58,10 +61,12 @@ export async function startTestApp(env: Record<string, string> = {}): Promise<Te
       await app.close();
       await db.end();
       // Drop the per-file database so repeated runs don't fill the test Postgres.
-      const cleanup = new pg.Client({ connectionString: ADMIN_URL });
-      await cleanup.connect();
-      await cleanup.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-      await cleanup.end();
+      if (dbName) {
+        const cleanup = new pg.Client({ connectionString: ADMIN_URL });
+        await cleanup.connect();
+        await cleanup.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+        await cleanup.end();
+      }
     },
   };
 }

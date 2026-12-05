@@ -16,6 +16,7 @@ export async function buildApp(ctx: Ctx, opts: { logger?: boolean; stream?: Writ
         "Content-Type": "application/json; charset=utf-8",
         "X-Content-Type-Options": "nosniff",
         "Cache-Control": "no-store",
+        "Cross-Origin-Resource-Policy": "same-origin",
       }).end(JSON.stringify(errorBody("validation_error", "Invalid request")));
     },
     clientErrorHandler: (err, socket) => {
@@ -29,6 +30,7 @@ export async function buildApp(ctx: Ctx, opts: { logger?: boolean; stream?: Writ
             "Content-Type: application/json; charset=utf-8\r\n" +
             "X-Content-Type-Options: nosniff\r\n" +
             "Cache-Control: no-store\r\n" +
+            "Cross-Origin-Resource-Policy: same-origin\r\n" +
             `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
         );
       }
@@ -65,9 +67,13 @@ export async function buildApp(ctx: Ctx, opts: { logger?: boolean; stream?: Writ
     limits: { fileSize: LIMITS.coverMaxBytes, files: 1, fields: 10, fieldSize: 1024, parts: 12 },
   });
 
-  app.addHook("onSend", async (_req, reply) => {
+  app.addHook("onSend", async (req, reply) => {
     reply.header("X-Content-Type-Options", "nosniff");
     reply.header("Cache-Control", "no-store");
+    reply.header(
+      "Cross-Origin-Resource-Policy",
+      req.method === "GET" && req.routeOptions.url === "/api/events/:eventId/cover" ? "cross-origin" : "same-origin",
+    );
   });
 
   app.setErrorHandler((err: FastifyError | ApiError, req, reply) => {
