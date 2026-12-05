@@ -59,7 +59,7 @@ export function refundsRoutes(app: FastifyInstance, ctx: Ctx): void {
       const locked = await lockOrder(c, orderId);
       if (!locked) throw notFound("Order");
       const { order, items, status } = locked;
-      assertTransition(status, "refunded");
+      if (status !== "refunded") assertTransition(status, "refunded");
       const { rows: tickets } = await c.query<TicketRow>(
         "SELECT * FROM tickets WHERE order_id = $1 ORDER BY id FOR UPDATE", [orderId],
       );

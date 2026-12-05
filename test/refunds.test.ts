@@ -46,7 +46,7 @@ it("replays ten concurrent requests as one refund and rejects changed payloads",
   }
   expect((await refund(owner.token, orgId, paid.id, [...ids].reverse(), key)).body).toEqual(responses[0]!.body);
   expectError(await refund(owner.token, orgId, paid.id, ids.slice(0, 1), key), 409, "idempotency_conflict");
-  expectError(await refund(owner.token, orgId, paid.id, ids), 409, "invalid_order_state");
+  expectError(await refund(owner.token, orgId, paid.id, ids), 409, "already_refunded");
   const ledger = await t.api("GET", `/api/orgs/${orgId}/ledger`, { token: owner.token });
   expect(ledger.body.items.map((x: { type: string }) => x.type)).toEqual(["payment", "refund"]);
   expect(ledger.body.summary).toEqual({ gross_cents: 5000, refunded_cents: 5000, net_cents: 0, fees_cents: 0, tax_cents: 0 });
@@ -85,4 +85,21 @@ it("enforces auth, tenant and owner precedence before validating refunds and led
   expectError(await t.api("GET", ledger, { token: outsider.token }), 404, "not_found");
   expectError(await t.api("GET", ledger, { token: staff.token }), 403, "forbidden");
   expectError(await t.api("GET", ledger, { token: owner.token }), 400, "validation_error");
+});
+
+it("checks tickets, not order state, when the order is already refunded", async () => {
+  const { owner, orgId, eventId, ticketTypes: [tt] } = await setupEvent(t);
+  const { order: paid, tickets: [ticket] } = await buyTickets(t, owner.token, eventId, tt.id, 1);
+  const other = await buyTickets(t, owner.token, eventId, tt.id);
+  expect((await refund(owner.token, orgId, paid.id, [ticket.id], "K1")).status).toBe(201);
+  expectError(await refund(owner.token, orgId, paid.id, [ticket.id], "K2"), 409, "already_refunded");
+  expectError(await refund(owner.token, orgId, paid.id, [other.tickets[0].id], "K3"), 400, "validation_error");
+  expect((await refund(owner.token, orgId, paid.id, [ticket.id], "K1")).status).toBe(201);
+});
+
+it("returns already_refunded for a voided ticket after the event is cancelled", async () => {
+  const { owner, orgId, eventId, ticketTypes: [tt] } = await setupEvent(t);
+  const { order: paid, tickets: [ticket] } = await buyTickets(t, owner.token, eventId, tt.id, 1);
+  expect((await t.api("POST", `/api/orgs/${orgId}/events/${eventId}/cancel`, { token: owner.token })).status).toBe(200);
+  expectError(await refund(owner.token, orgId, paid.id, [ticket.id]), 409, "already_refunded");
 });

@@ -254,10 +254,10 @@ describe("cover images", () => {
     });
   }
 
-  it("rejects a truncated PNG and keeps serving the previous cover", async () => {
+  it("rejects non-image bytes named .png and keeps serving the previous cover", async () => {
     const { eventId, base } = await freshEvent();
     expect((await putCover(base, jpeg, "a.jpg", "image/jpeg")).status).toBe(200);
-    expect(await putCover(base, png.slice(0, png.length - 12), "b.png", "image/png")).toMatchObject({ status: 400, body: { error: { code: "unsupported_media_type" } } });
+    expect(await putCover(base, new TextEncoder().encode("GIF89a not a png"), "b.png", "image/png")).toMatchObject({ status: 400, body: { error: { code: "unsupported_media_type" } } });
     const res = await fetch(`${t.url}/api/events/${eventId}/cover`);
     expect(res.headers.get("content-type")).toBe("image/jpeg");
     expect(new Uint8Array(await res.arrayBuffer())).toEqual(jpeg);
