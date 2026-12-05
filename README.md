@@ -66,6 +66,18 @@ expiry worker (src/workers/expiry.ts)
 
 </details>
 
+### Domain model
+
+![Domain model: users, memberships, organizations, teams, events, ticket types, orders, tickets, seats, promo codes, ledger and webhooks](docs/domain-model.svg)
+
+### Webhook delivery
+
+![Webhook delivery: same-transaction outbox, SKIP LOCKED claim, SSRF check, signed POST, exponential retry up to 5 attempts](docs/webhook-delivery.svg)
+
+### Permissions
+
+![Permissions by role: owner, staff and attendee, with 403 vs 404 rules](docs/permissions.svg)
+
 ### Module map (`src/`)
 
 | File | Responsibility |

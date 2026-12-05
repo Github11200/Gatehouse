@@ -22,6 +22,11 @@ Three roles, from `CLAUDE.md`:
 
 Each worker got a brief with a small, exact scope: a disjoint set of files to build, or one test or scanner to run. The lead merged nothing it had not reviewed.
 
+![Agent harness: spec-guard, lead, parallel builders, review, break-it and fix agents](docs/agent-harness.svg)
+
+<details>
+<summary>Text version</summary>
+
 ```text
 docs/SPEC.md + Addendum A + Addendum B
   -> spec-guard: docs/ACCEPTANCE.md (testable checklist)
@@ -32,9 +37,16 @@ docs/SPEC.md + Addendum A + Addendum B
   -> one fix agent per finding, then the full suite again
 ```
 
+</details>
+
 ## Final test pipeline (2026-12-05)
 
 The last run before submission added no features. Each phase ran as `hc` subagents with written briefs. Each agent wrote a report, and the lead fixed every confirmed finding (critical, high, medium and low), each with a regression test.
+
+![Final test pipeline: phases 0 to 6](docs/test-pipeline.svg)
+
+<details>
+<summary>Text version</summary>
 
 ```text
 phase 0  clean clone + working-tree diff -> docker compose up (12.0 s to health)
@@ -60,6 +72,8 @@ phase 5  review: interrogate adversaries (money + seats, access + transfers)
 phase 6  cleanup and docs: README.md, HARNESS.md, DECISIONS.md,
          docs/ACCEPTANCE.md, docs/PROGRESS.md, docs/SECURITY_FINDINGS.md
 ```
+
+</details>
 
 Results and fixes are in `docs/SECURITY_FINDINGS.md` and the final section of `docs/PROGRESS.md`.
 
